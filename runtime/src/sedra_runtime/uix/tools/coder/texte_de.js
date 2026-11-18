@@ -92,7 +92,7 @@
 
     weg_lokal: 'Lokales Modell ({0})', weg_cloud: 'Cloud: {0} ({1})', weg_bereit: 'bereit', weg_laedt: 'Verfügbare Modelle werden gesucht …',
     weg_keine: 'Kein Modell bereit: lokales Modell starten oder in den Einstellungen einen Cloud-Anbieter einschalten.',
-    ag_denkt: 'Denkt nach …', ag_neu: 'Neuer Agent', ag_name_vorgabe: 'Agent {0}', ag_hinweis: 'Hinweis', ag_laeuft: 'Es läuft noch eine Frage.', ag_kein_weg: 'Kein Modell gewählt oder bereit. Der Agent kann nur antworten, nichts speichern.',
+    ag_denkt: 'Denkt nach …', ag_neu: 'Neuer Agent', ag_name_vorgabe: 'Agent {0}', ag_name_platz: 'Name des Agenten', ag_modell_wahl: 'Modell für diesen Agenten', ag_anlegen: 'Agenten anlegen', ag_kein_projekt: 'Zuerst ein Projekt öffnen; Agenten gehören zu einem Projekt.', ag_hinweis: 'Hinweis', ag_laeuft: 'Es läuft noch eine Frage.', ag_kein_weg: 'Kein Modell gewählt oder bereit. Der Agent kann nur antworten, nichts speichern.',
     ag_kein_modell: 'Kein lokales Modell geladen.', ag_gesperrt_schutz: 'Vom Inhaltsschutz gestoppt ({0}). Es wurde nichts an die Cloud gesendet.', ag_fehler: 'Das Modell hat nicht geantwortet ({0}).',
     ag_kontext: '{0} Datei(en) als Kontext', ag_ohne_kontext: 'ohne Dateikontext', ag_ausgelassen: 'Nicht mitgesendet: {0}.',
     ag_grund_gesperrt: 'gesperrt', ag_grund_binaer: 'keine Textdatei', ag_grund_zu_gross: 'zu groß', ag_grund_nicht_lesbar: 'nicht lesbar', ag_grund_kein_platz: 'kein Platz mehr',

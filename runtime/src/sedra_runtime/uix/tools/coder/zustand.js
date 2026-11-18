@@ -11,7 +11,7 @@
      der Zustand lebt nur, solange die Seite offen ist. */
 
   const STD = {
-    sprache: 'de', thema: 'dunkel', beispiel: true,
+    sprache: 'de', thema: 'dunkel', beispiel: false,
     seiteLinks: true, seiteRechts: true, panel: true,
     ansicht: 'explorer', panelReiter: 'terminal', rechtsReiter: 'chat',
     breiteLinks: 280, breiteRechts: 320, hoehePanel: 220,

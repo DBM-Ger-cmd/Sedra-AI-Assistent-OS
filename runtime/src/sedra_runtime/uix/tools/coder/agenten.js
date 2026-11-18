@@ -47,14 +47,32 @@
     ]);
   }
 
+  /* Formular „Neuer Agent“: Name und das Modell, mit dem er laufen soll (Auswahl aus den bereiten Wegen). */
+  function neuerAgentFormular() {
+    const name = el('input', { type: 'text', class: 'feld', placeholder: T('ag_name_platz'), 'aria-label': T('ag_name_platz'), data: { fid: 'ca:name' } });
+    const modell = el('select', { class: 'feld', 'aria-label': T('ag_modell_wahl'), data: { fid: 'ca:modell' } },
+      S.wege.map(function (w) { return el('option', { value: w.id, text: w.name }); }));
+    modell.value = S.wegGewaehlt || '';
+    const anlegen = el('button', { type: 'button', data: { fid: 'ca:anlegen' }, on: { click: async function () {
+      const id = await S.neuerAgent(modell.value, name.value);
+      if (id) { S.agentFormOffen = false; S.melde('seite'); }
+    } } }, [T('ag_anlegen')]);
+    const hinweis = S.wege.length ? null : el('div', { class: 'leer', text: T('weg_keine') });
+    return el('div', { class: 'agent-formular', style: 'padding:6px 4px;display:flex;flex-direction:column;gap:6px' }, [
+      el('span', { class: 'zeile-name', text: T('ag_modell_wahl') }), modell, name, anlegen, hinweis
+    ]);
+  }
+
   S.ansichten.agenten = function () {
     const agenten = el('div', { role: 'list' });
     if (S.quelle === 'echt') {
       (S.eigeneAgenten || []).forEach(function (a) { agenten.appendChild(eigenerAgent(a)); });
       agenten.appendChild(el('button', {
         class: 'listen-zeile', type: 'button', role: 'listitem', data: { fid: 'ca:neu' }, style: 'width:100%;padding-left:4px',
-        on: { click: function () { S.neuerAgent(); } }
+        'aria-expanded': S.agentFormOffen ? 'true' : 'false',
+        on: { click: function () { S.agentFormOffen = !S.agentFormOffen; S.melde('seite'); } }
       }, [S.sym('agent', 14), el('span', { class: 'zeile-name', text: T('ag_neu') })]));
+      if (S.agentFormOffen) agenten.appendChild(neuerAgentFormular());
       S.wege.forEach(function (w) {
         agenten.appendChild(el('div', {
           class: 'listen-zeile' + (w.id === S.wegGewaehlt ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'weg:' + w.id },
@@ -64,7 +82,7 @@
       if (!S.wege.length) agenten.appendChild(el('div', { class: 'leer', text: T(S.wegeGeladen ? 'weg_keine' : 'weg_laedt') }));
     } else {
       (S.z.beispiel ? S.AGENTEN : []).forEach(function (a) { agenten.appendChild(agentZeile(a)); });
-      if (!agenten.childElementCount) agenten.appendChild(el('div', { class: 'leer', text: T('leer_agenten') }));
+      if (!agenten.childElementCount) agenten.appendChild(el('div', { class: 'leer', text: T('ag_kein_projekt') }));
     }
 
     const letzte = el('div', { role: 'list' });

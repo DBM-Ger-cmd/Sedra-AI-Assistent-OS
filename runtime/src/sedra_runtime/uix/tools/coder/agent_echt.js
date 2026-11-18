@@ -55,13 +55,13 @@
     S.melde('seite'); S.melde('chat');
   };
 
-  /* Einen neuen Agenten mit dem gewählten Modell anlegen (Projekt: das geöffnete). */
-  S.neuerAgent = async function () {
-    const weg = S.wege.filter(function (w) { return w.id === S.wegGewaehlt; })[0];
+  /* Einen neuen Agenten anlegen: Name und gewähltes Modell (wegId aus S.wege); Projekt ist das geöffnete. */
+  S.neuerAgent = async function (wegId, name) {
+    const weg = S.wege.filter(function (w) { return w.id === wegId; })[0];
     if (!weg || !S.echt.projekt) { S.sag(T('ag_kein_weg')); return null; }
     try {
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
-        name: T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '', projekt: S.echt.projekt.id } });
+        name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '', projekt: S.echt.projekt.id } });
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -102,7 +102,7 @@
     text = String(text || '').trim();
     if (!text) return;
     let id = S.agentWahl;
-    if (!id) { id = await S.neuerAgent(); if (!id) return; }
+    if (!id) { id = await S.neuerAgent(S.wegGewaehlt, ''); if (!id) return; }
     if (S.agentLaeuft[id]) { S.sag(T('ag_laeuft')); return; }
     const agent = S.eigeneAgenten.filter(function (a) { return a.id === id; })[0];
     const chat = S.agentChats[id];
