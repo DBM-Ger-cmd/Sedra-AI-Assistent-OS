@@ -41,9 +41,11 @@
 
   S.starteKette = async function () {
     const f = S.ketteForm, schritte = f.schritte.filter(Boolean);
-    if (!schritte.length || !f.aufgabe.trim()) { S.sag(T('ke_unvollstaendig')); return; }
+    if ((!f.manager && !schritte.length) || !f.aufgabe.trim()) { S.sag(T('ke_unvollstaendig')); return; }
     try {
-      const r = await S.ctx.api(API + 'ketten', { method: 'POST', body: { schritte: schritte, aufgabe: f.aufgabe.trim(), runden: f.runden } });
+      /* Mit Manager plant er die Schritte selbst (die Auswahl unten wird dann nicht gebraucht); ohne Manager gilt die Reihenfolge aus dem Formular. */
+      const body = f.manager ? { manager: f.manager, aufgabe: f.aufgabe.trim(), runden: f.runden } : { schritte: schritte, aufgabe: f.aufgabe.trim(), runden: f.runden };
+      const r = await S.ctx.api(API + 'ketten', { method: 'POST', body: body });
       gesehen[r.kette.id] = 0;
       S.ketten.push(r.kette);
       S.ladeKetten();
@@ -69,8 +71,16 @@
     const box = el('div', { class: 'agent-formular', style: 'padding:6px 4px;display:flex;flex-direction:column;gap:6px' });
     if (!agenten.length) { box.appendChild(el('div', { class: 'leer', text: T('ke_braucht_agenten') })); return box; }
     if (!f.schritte.length) f.schritte = vorschlag(agenten);
+    if (f.manager === undefined) f.manager = (agenten.filter(function (a) { return a.vorlage === 'manager'; })[0] || {}).id || '';          /* ein Agent mit der SEDRA-Rolle Manager ist vorgewählt */
+    if (f.manager && !agenten.some(function (a) { return a.id === f.manager; })) f.manager = '';
     const k = S.ketten[S.ketten.length - 1], an = !!k && k.status === 'laeuft';
-    for (let i = 0; i < 4; i++) {
+    const manager = el('select', { class: 'feld', 'aria-label': T('ke_manager'), data: { fid: 'ke:manager' }, on: { change: function () { f.manager = manager.value; S.melde('seite'); } } },
+      [el('option', { value: '', text: T('ke_kein_manager') })].concat(agenten.map(function (a) { return el('option', { value: a.id, text: a.name }); })));
+    manager.value = f.manager;
+    box.appendChild(el('span', { class: 'zeile-neben', text: T('ke_manager') }));
+    box.appendChild(manager);
+    if (f.manager) box.appendChild(el('span', { class: 'zeile-neben', text: T('ke_manager_hinweis') }));
+    for (let i = 0; i < (f.manager ? 0 : 4); i++) {          /* mit Manager entfällt die Auswahl der Schritte: er legt sie fest */
       const s = el('select', { class: 'feld', 'aria-label': T('ke_schritt', i + 1), data: { fid: 'ke:s' + i }, on: { change: function () { f.schritte[i] = s.value; } } },
         [el('option', { value: '', text: T('ke_kein') })].concat(agenten.map(function (a) { return el('option', { value: a.id, text: a.name }); })));
       s.value = f.schritte[i] || '';
@@ -91,12 +101,18 @@
       : el('button', { type: 'button', data: { fid: 'ke:start' }, on: { click: function () { S.starteKette(); } } }, [T('ke_start')]));
     if (k) {
       let status = T('ke_status_' + k.status);
+      if (an && k.manager && k.phase) status += ' – ' + T('ke_phase_' + k.phase, k.manager);
       if (an && k.wartet) status += ' – ' + T('ke_wartet', k.wartet);
       else if (an && k.aktuell) status += ' – ' + T('ke_aktuell', k.aktuell);
       box.appendChild(el('div', { class: 'zeile-name', role: 'status', text: status + (k.grund ? ' (' + k.grund + ')' : '') }));
+      if (k.plan) box.appendChild(el('div', { class: 'zeile-neben', text: T('ke_plan', k.plan.namen.join(' → '), k.plan.begruendung || '–') }));
       k.protokoll.forEach(function (e) {
         box.appendChild(el('div', { class: 'zeile-neben', text: e.name + ' ← ' + e.von + ': ' + kurz(e.status === 'ok' ? e.antwort : e.grund, 140) }));
       });
+      if (!an && k.zusammenfassung) {
+        box.appendChild(el('div', { class: 'zeile-name', text: T('ke_zusammenfassung', k.manager) }));
+        box.appendChild(el('div', { class: 'karte-text', text: k.zusammenfassung }));
+      }
       if (!an && k.ergebnis) {
         box.appendChild(el('div', { class: 'zeile-name', text: T('ke_ergebnis') + (k.urteil ? ' · ' + T('ke_urteil', k.urteil, k.runden) : '') }));
         box.appendChild(el('div', { class: 'karte-text', text: k.ergebnis }));

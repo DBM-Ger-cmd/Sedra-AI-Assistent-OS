@@ -263,6 +263,44 @@ class Hub(unittest.TestCase):
         self.assertEqual(len([z for z in log.splitlines() if "CODER_KETTE" in z]), 1)
         self.assertNotIn("Baue f", log)
 
+    def test_manager_plant_verbindet_und_wertet_aus(self):
+        class Folge:
+            def __init__(self, antworten):
+                self.rest, self.gesehen = list(antworten), []
+
+            def execute(self, mission, request):
+                self.gesehen.append(request)
+                return {"status": "completed", "model_result": {"content": self.rest.pop(0)}}
+
+        class Server:
+            def loaded_models(self):
+                return [{"identifier": "test-modell"}]
+        plan = '```json\n{"schritte": ["Planer", "Coder"], "runden": 0, "begruendung": "zwei genügen"}\n```'
+        self.rt.llama_server = Server()
+        self.rt.control = ctl = Folge([plan, "Plan steht", "Code steht", "ENTSCHEIDUNG: FERTIG\nAuftrag erledigt."])
+        m = self.agent(name="Manager", vorlage="manager")
+        p = self.agent(name="Planer", rolle="planer")
+        c = self.agent(name="Coder", rolle="coder", model="cloud-modell-aus", route="lokal")
+        self.hub.coder_agenten_neu({"id": c["id"], "model": ""})          # der Coder läuft auf dem geladenen Modell
+        start = self.hub.coder_ketten_neu({"manager": m["id"], "aufgabe": "Baue f"})["kette"]
+        self.assertEqual((start["manager"], start["phase"]), ("Manager", "planung"))
+        k = self.kette_warten(start["id"])
+        self.assertEqual((k["status"], k["phase"], k["zusammenfassung"]), ("fertig", "fertig", "Auftrag erledigt."))
+        self.assertEqual(k["plan"], {"namen": ["Planer", "Coder"], "begruendung": "zwei genügen"})
+        self.assertEqual(k["namen"], ["Planer", "Coder"])
+        self.assertEqual(k["ergebnis"], "Code steht")
+        self.assertEqual([e["name"] for e in k["protokoll"]], ["Manager", "Planer", "Coder", "Manager"])
+        plan_frage = json.dumps(ctl.gesehen[0]["messages"], ensure_ascii=False)
+        self.assertIn("Planer (Rolle planer", plan_frage)
+        self.assertIn("Modell lokal test-modell, bereit", plan_frage)
+        self.assertNotIn("- Manager (", plan_frage)
+        log = Path(self.rt.audit.path).read_text(encoding="utf-8")
+        self.assertIn('"manager": true', [z for z in log.splitlines() if "CODER_KETTE" in z][0])
+        with self.assertRaises(ValueError):
+            self.hub.coder_ketten_neu({"manager": "CA-00000000", "aufgabe": "x"})
+        with self.assertRaises(ValueError):
+            self.hub.coder_ketten_neu({"manager": m["id"], "aufgabe": ""})
+
     def test_agent_mit_eigenem_lokalen_modell_nur_wenn_geladen(self):
         self.modell_da("Antwort")
         a = self.agent(model="anderes-modell")

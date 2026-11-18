@@ -24,6 +24,7 @@ from . import coder_lesen
 from . import coder_agent
 from . import coder_agenten
 from . import coder_kette
+from . import coder_manager
 from . import coder_speichern
 from . import coder_verwalten
 from . import coder_zustand
@@ -1450,7 +1451,24 @@ class UIXHub:
 
     @staticmethod
     def _kette_sicht(k):
-        return {key: k[key] for key in ('id', 'status', 'schritte', 'namen', 'aufgabe', 'protokoll', 'ergebnis', 'grund', 'urteil', 'runden', 'wartet', 'aktuell')}
+        return {key: k[key] for key in ('id', 'status', 'schritte', 'namen', 'aufgabe', 'protokoll', 'ergebnis', 'grund', 'urteil', 'runden', 'wartet', 'aktuell',
+                                        'manager', 'phase', 'plan', 'zusammenfassung')}
+
+    def _coder_bereitschaft(self, agenten):
+        """Je Agent: der Weg als Text und ob sein Modell antworten kann (lokal: geladen; Cloud: Anbieter eingeschaltet und bereit). Der Manager bekommt das zum Planen."""
+        server = getattr(self.runtime, 'llama_server', None)
+        try: geladen = [m.get('identifier') or m.get('modelKey') for m in (server.loaded_models() if server is not None else [])]
+        except Exception: geladen = []
+        try: cloud = {a['id'] for a in self.coder_modelle()['cloud']['anbieter']}
+        except Exception: cloud = set()
+        out = {}
+        for a in agenten:
+            if a['route'] == 'cloud':
+                out[a['id']] = {'weg': f'Cloud {a["provider"]} {a["model"]}', 'bereit': a['provider'] in cloud}
+            else:
+                bereit = any(coder_agent.modell_gleich(a['model'], g) for g in geladen) if a['model'] else bool(geladen)
+                out[a['id']] = {'weg': 'lokal ' + (a['model'] or (str(geladen[0]) if geladen else '?')), 'bereit': bereit}
+        return out
 
     def coder_ketten_lesen(self, payload=None):
         z = self._ketten()
@@ -1468,17 +1486,22 @@ class UIXHub:
                 k['stopp'] = True
                 return {'quelle': 'ok', 'kette': self._kette_sicht(k)}
         with coder_agenten.LOCK: agenten = self._coder_agenten_laden()['agenten']
-        teilnehmer = {a['id']: {'name': a['name'], 'rolle': a['rolle'], 'vorlage': a['vorlage']} for a in agenten}
-        eingabe = coder_kette.pruefe_start(payload, teilnehmer)
+        bereit = self._coder_bereitschaft(agenten)
+        teilnehmer = {a['id']: {'name': a['name'], 'rolle': a['rolle'], 'vorlage': a['vorlage'], **bereit[a['id']]} for a in agenten}
+        mit_manager = isinstance(payload, dict) and bool(payload.get('manager'))          # mit `manager` plant dieser Agent die Kette und wertet sie aus (coder_manager.py)
+        eingabe = coder_manager.pruefe_start(payload, teilnehmer) if mit_manager else coder_kette.pruefe_start(payload, teilnehmer)
         with z['lock']:
             if any(k['status'] == 'laeuft' for k in z['liste'].values()): raise ValueError('chain_running')
             kid = 'CK-' + secrets.token_hex(4).upper()
-            k = {'id': kid, 'status': 'laeuft', 'stopp': False, 'schritte': eingabe['schritte'], 'namen': [teilnehmer[s]['name'] for s in eingabe['schritte']],
-                 'aufgabe': eingabe['aufgabe'][:300], 'protokoll': [], 'ergebnis': '', 'grund': '', 'urteil': '', 'runden': 0, 'wartet': '', 'aktuell': ''}
+            schritte = [] if mit_manager else eingabe['schritte']
+            k = {'id': kid, 'status': 'laeuft', 'stopp': False, 'schritte': schritte, 'namen': [teilnehmer[s]['name'] for s in schritte],
+                 'aufgabe': eingabe['aufgabe'][:300], 'protokoll': [], 'ergebnis': '', 'grund': '', 'urteil': '', 'runden': 0, 'wartet': '', 'aktuell': '',
+                 'manager': teilnehmer[eingabe['manager']]['name'] if mit_manager else '', 'phase': 'planung' if mit_manager else '', 'plan': None, 'zusammenfassung': ''}
             z['liste'][kid] = k
             for alt in list(z['liste'])[:-self.KETTEN_BEHALTEN]: z['liste'].pop(alt, None)
             sicht = self._kette_sicht(k)
-        threading.Thread(target=self._kette_ausfuehren, args=(k, eingabe, {s: teilnehmer[s] for s in eingabe['schritte']}), daemon=True, name='coder-kette').start()
+        beteiligt = teilnehmer if mit_manager else {s: teilnehmer[s] for s in eingabe['schritte']}
+        threading.Thread(target=self._kette_ausfuehren, args=(k, eingabe, beteiligt), daemon=True, name='coder-kette').start()
         return {'quelle': 'ok', 'kette': sicht}
 
     def _kette_ausfuehren(self, k, eingabe, teilnehmer):
@@ -1500,12 +1523,25 @@ class UIXHub:
         def melde(eintrag):
             with lock: k['protokoll'].append(eintrag); k['aktuell'] = eintrag['name']
 
+        def phase(name, daten):
+            with lock:
+                k['phase'] = name
+                if daten.get('plan'):                                   # der Plan des Managers: wer in welcher Reihenfolge und warum
+                    k['plan'] = {'namen': daten['plan']['namen'], 'begruendung': daten['plan']['begruendung']}
+                    k['schritte'], k['namen'] = daten['plan']['schritte'], daten['plan']['namen']
+
+        mit_manager = 'manager' in eingabe
         try:
-            res = coder_kette.lauf(teilnehmer, eingabe['schritte'], eingabe['aufgabe'], frage, melde=melde, abbruch=lambda: k['stopp'], runden_max=eingabe['runden'])
-            with lock: k.update(status=res['status'], ergebnis=res['ergebnis'], grund=res['grund'], urteil=res['urteil'], runden=res['runden'], aktuell='', wartet='')
+            if mit_manager:
+                res = coder_manager.lauf(eingabe['manager'], teilnehmer, eingabe['aufgabe'], frage, runden_max=eingabe['runden'], melde=melde, abbruch=lambda: k['stopp'], phase=phase)
+            else:
+                res = coder_kette.lauf(teilnehmer, eingabe['schritte'], eingabe['aufgabe'], frage, melde=melde, abbruch=lambda: k['stopp'], runden_max=eingabe['runden'])
+            with lock:
+                k.update(status=res['status'], ergebnis=res['ergebnis'], grund=res['grund'], urteil=res['urteil'], runden=res['runden'], aktuell='', wartet='',
+                         zusammenfassung=res.get('zusammenfassung', ''), phase='fertig' if mit_manager else '')
         except Exception as exc:
             with lock: k.update(status='fehler', grund=type(exc).__name__[:40], aktuell='', wartet='')
-        self.runtime.audit.append('CODER_KETTE', component='uix', payload={'schritte': len(eingabe['schritte']), 'status': k['status'], 'runden': k['runden']})
+        self.runtime.audit.append('CODER_KETTE', component='uix', payload={'schritte': len(k['schritte']), 'status': k['status'], 'runden': k['runden'], 'manager': mit_manager})
 
     def modules_view(self, payload=None):
         """Was geladen ist, was abgelehnt wurde und warum, welche Shell läuft – die eine Liste, die das Werkzeug zeichnet."""
