@@ -83,7 +83,8 @@
   S.neuerAgent = async function (wegId, name, opt) {
     const o = opt || {};                                  /* Optionen nach dem Hermes-Vorbild: Rolle, Anweisung, Temperatur, Antwortlänge */
     const weg = S.wege.filter(function (w) { return w.id === wegId; })[0];
-    if (!weg) { S.sag(T('ag_kein_weg')); return null; }
+    S.agentFehler = '';
+    if (!weg) { S.agentFehler = T('ag_kein_weg'); S.sag(S.agentFehler); return null; }
     try {
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
         name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
@@ -94,7 +95,8 @@
       S.waehleAgent(r.agent.id);
       return r.agent.id;
     } catch (e) {
-      S.sag(T('ag_fehler', String((e && e.message) || '?').slice(0, 80)));
+      S.agentFehler = T('ag_anlegen_fehler', String((e && e.message) || '?').slice(0, 160));          /* das Formular zeigt den Grund, nicht nur die Statusleiste */
+      S.sag(S.agentFehler);
       return null;
     }
   };
@@ -117,7 +119,7 @@
     const alle = [];
     if (g && g.aktiv) alle.push(g.aktiv);
     S.gruppen.forEach(function (x) { x.reiter.forEach(function (p) { if (alle.indexOf(p) < 0) alle.push(p); }); });
-    return alle.filter(function (p) { return S.dateien[p] && p !== 'willkommen'; }).slice(0, KONTEXT_MAX);
+    return alle.filter(function (p) { return S.dateien[p] && !S.istSonder(p); }).slice(0, KONTEXT_MAX);
   }
 
   function grundText(res) {

@@ -1,0 +1,107 @@
+/* Sedra IDE: die Seite „Neuer Agent“ im mittleren Bereich (ein Sonder-Reiter, siehe S.SONDER in zustand.js).
+   Modell, Name, SEDRA-Rolle, Rolle, Temperatur, Antwortlänge und eigene Anweisung; unten der Knopf „Jetzt Agenten anlegen“.
+   Der Entwurf steht in S.agentForm und überlebt jedes Neuzeichnen; ein Fehler beim Anlegen steht direkt unter dem Knopf. */
+(function (root) {
+  'use strict';
+  const S = root.SIDE, el = S.el, T = S.T;
+  S.sonderBau = S.sonderBau || {};
+  const F = S.agentForm = { wegId: '', name: '', vorlage: '', rolle: 'allgemein', temperatur: '0.3', laenge: '1500', anweisung: '', fehler: '', laeuft: false };
+
+  function neuzeichnen() { S.melde('editor'); }
+
+  /* Ein Feld mit Beschriftung darüber und einem Hinweis darunter. */
+  function feld(label, steuerelement, hinweis) {
+    return el('label', { class: 'agent-feld' }, [
+      el('span', { class: 'zeile-name', text: T(label) }), steuerelement, hinweis ? el('span', { class: 'zeile-neben', text: hinweis }) : null
+    ]);
+  }
+
+  function auswahl(fid, label, werte, aktuell, bei) {
+    const s = el('select', { class: 'feld', 'aria-label': T(label), data: { fid: fid } },
+      werte.map(function (w) { return el('option', { value: String(w[0]), text: w[1] }); }));
+    s.value = String(aktuell);
+    s.addEventListener('change', function () { bei(s.value); });
+    return s;
+  }
+
+  function vorlageVon(id) { return (S.vorlagen || []).filter(function (v) { return v.id === id; })[0] || null; }
+
+  /* Gilt für diese Wahl die Unabhängigkeitsregel (ein Prüfer nicht auf dem Modell eines Bau-Agenten)? */
+  function unabhaengigVerletzt() {
+    const v = vorlageVon(F.vorlage);
+    return !!v && (v.unabhaengig_von || []).length > 0 && (S.eigeneAgenten || []).some(function (a) {
+      const weg = S.wegVon(a);
+      return v.unabhaengig_von.indexOf(a.vorlage) >= 0 && !!weg && weg.id === F.wegId;
+    });
+  }
+
+  /* Die SEDRA-Rolle wurde gewählt: ihre Vorgaben übernehmen und, wenn es das empfohlene Modell als Weg gibt, diesen vorwählen. */
+  function vorlageGewaehlt(id) {
+    F.vorlage = id;
+    const v = vorlageVon(id);
+    if (v && v.vorgabe && v.vorgabe.rolle) { F.rolle = v.vorgabe.rolle; F.temperatur = String(v.vorgabe.temperatur); F.laenge = String(v.vorgabe.max_token); }
+    const emp = v && v.empfohlen && v.empfohlen.modell;
+    const passend = emp ? S.wege.filter(function (w) { return w.route === 'lokal' && S.gleichesModell(w.model, emp); })[0] : null;
+    if (passend) F.wegId = passend.id;
+    neuzeichnen();
+  }
+
+  async function anlegen() {
+    if (F.laeuft) return;
+    F.fehler = ''; F.laeuft = true; neuzeichnen();
+    let id = null;
+    try {
+      id = await S.neuerAgent(F.wegId, F.name, { rolle: F.rolle, anweisung: F.anweisung, temperatur: Number(F.temperatur), max_token: Number(F.laenge), vorlage: F.vorlage });
+    } catch (e) { S.agentFehler = T('ag_anlegen_fehler', String((e && e.message) || '?').slice(0, 160)); }
+    F.laeuft = false;
+    if (id) {
+      const neu = (S.eigeneAgenten || []).filter(function (a) { return a.id === id; })[0];
+      F.name = ''; F.anweisung = ''; F.vorlage = ''; F.rolle = 'allgemein'; F.temperatur = '0.3'; F.laenge = '1500';
+      S.sag(T('ag_angelegt', neu ? neu.name : ''));
+      S.schliesse('agent-neu');                                  /* der neue Agent ist gewählt: sein Chat steht rechts */
+      S.z.seiteRechts = true; S.z.rechtsReiter = 'chat'; S.merke(); S.melde('layout'); S.melde('rechts');
+    } else { F.fehler = S.agentFehler || T('ag_kein_weg'); neuzeichnen(); }
+  }
+
+  S.sonderBau['agent-neu'] = function () {
+    if (!S.wege.some(function (w) { return w.id === F.wegId; })) F.wegId = S.wegGewaehlt || (S.wege[0] || {}).id || '';
+    const v = vorlageVon(F.vorlage), emp = v && v.empfohlen && v.empfohlen.modell;
+    const gleich = !!emp && S.wege.some(function (w) { return w.geladen && w.route === 'lokal' && S.gleichesModell(w.model, emp); });
+
+    const name = el('input', { type: 'text', class: 'feld', maxlength: '40', placeholder: T('ag_name_vorgabe', String((S.eigeneAgenten || []).length + 1)), 'aria-label': T('ag_name_platz'), data: { fid: 'an:name' } });
+    name.value = F.name;
+    name.addEventListener('input', function () { F.name = name.value; });
+    const anweisung = el('textarea', { class: 'feld', rows: '5', maxlength: '1500', placeholder: T('ag_anweisung_platz'), 'aria-label': T('ag_anweisung_platz'), data: { fid: 'an:anweisung' } });
+    anweisung.value = F.anweisung;
+    anweisung.addEventListener('input', function () { F.anweisung = anweisung.value; });
+
+    const modell = auswahl('an:modell', 'ag_modell_wahl', S.wege.map(function (w) { return [w.id, w.name]; }), F.wegId, function (x) { F.wegId = x; neuzeichnen(); });
+    const vorlage = auswahl('an:vorlage', 'ag_vorlage', [['', T('ag_vorlage_keine')]].concat((S.vorlagen || []).map(function (x) { return [x.id, x.name]; })), F.vorlage, vorlageGewaehlt);
+    const rolle = auswahl('an:rolle', 'ag_rolle', [['allgemein', T('ro_allgemein')], ['planer', T('ro_planer')], ['coder', T('ro_coder')], ['pruefer', T('ro_pruefer')], ['rueckblick', T('ro_rueckblick')]], F.rolle, function (x) { F.rolle = x; });
+    const temp = auswahl('an:temp', 'ag_temperatur', [['0.1', T('te_genau')], ['0.3', T('te_ausgewogen')], ['0.7', T('te_kreativ')]], F.temperatur, function (x) { F.temperatur = x; });
+    const laenge = auswahl('an:laenge', 'ag_laenge', [['600', T('la_kurz')], ['1500', T('la_normal')], ['3000', T('la_lang')]], F.laenge, function (x) { F.laenge = x; });
+
+    const knopf = el('button', { class: 'knopf', type: 'button', disabled: F.laeuft || !S.wege.length, data: { fid: 'an:anlegen' }, on: { click: anlegen } },
+      [T(F.laeuft ? 'ag_wird_angelegt' : 'ag_jetzt_anlegen')]);
+
+    /* Zwei Spalten, damit die Seite auch in dem niedrigen mittleren Bereich nicht lang wird; der Knopf steht in einer festen Fußzeile und ist immer zu sehen. */
+    const spalten = el('div', { class: 'agent-seite-spalten' }, [
+      feld('ag_modell_wahl', modell, S.wege.length ? '' : T('weg_keine')),
+      feld('ag_name_platz', name),
+      feld('ag_vorlage', vorlage, v ? v.beschreibung : ''),
+      feld('ag_rolle', rolle),
+      emp ? el('span', { class: 'zeile-neben breit', role: 'status', text: T('ag_empfohlen', emp) + ' · ' + (gleich ? T('ag_geladen_ja') : T('ag_geladen_nein', S.lokalesModell || '–')) }) : null,
+      unabhaengigVerletzt() ? el('span', { class: 'zeile-neben breit', role: 'alert', text: T('ag_unabhaengig') }) : null,
+      feld('ag_temperatur', temp), feld('ag_laenge', laenge),
+      el('div', { class: 'breit' }, [feld('ag_anweisung_platz', anweisung)])
+    ]);
+    return el('div', { class: 'agent-seite', role: 'tabpanel', 'aria-label': T('ag_neu') }, [
+      el('div', { class: 'agent-seite-body' }, [
+        el('h1', { text: T('ag_neu') }),
+        el('p', { class: 'zeile-neben', text: S.quelle === 'echt' ? T('ag_seite_unter_projekt') : T('ag_ohne_projekt') }),
+        spalten
+      ]),
+      el('div', { class: 'agent-seite-fuss' }, [knopf, F.fehler ? el('div', { class: 'zustand fehler', role: 'alert', text: F.fehler }) : null])
+    ]);
+  };
+})(window);

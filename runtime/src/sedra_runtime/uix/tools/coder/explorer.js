@@ -91,7 +91,7 @@
     const kasten = el('div', { role: 'list' });
     S.gruppen.forEach(function (g, gi) {
       g.reiter.forEach(function (p) {
-        const name = p === 'willkommen' ? T('wk_reiter') : S.dateien[p].name;
+        const name = S.istSonder(p) ? T(S.SONDER[p].name) : S.dateien[p].name;
         const hier = gi === S.aktiveGruppe && g.aktiv === p;
         kasten.appendChild(el('div', {
           class: 'listen-zeile' + (hier ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'oe:' + gi + ':' + p },
@@ -100,7 +100,7 @@
             keydown: function (ev) { if (ev.key === 'Enter') S.oeffne(p, gi); if (ev.key === 'Delete') S.schliesse(p, gi); }
           }
         }, [
-          S.sym(p === 'willkommen' ? 'marke' : 'datei', 14),
+          S.sym(S.istSonder(p) ? S.SONDER[p].sym : 'datei', 14),
           el('span', { class: 'zeile-name', text: name }),
           S.ungespeichert(p) ? el('span', { class: 'zeile-neben', text: T(S.antragOffen && S.antragOffen(p) ? 'sp_neben' : 'ex_ungespeichert') }) : null,
           S.gruppen.length > 1 ? el('span', { class: 'zeile-neben', text: T('ex_gruppe', gi + 1) }) : null

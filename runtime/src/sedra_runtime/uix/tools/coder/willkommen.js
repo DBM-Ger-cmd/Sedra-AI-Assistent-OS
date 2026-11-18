@@ -34,7 +34,7 @@
       el('h2', { text: T('wk_einfuehrungen') }),
       karte(T('wk_e1_titel'), T('wk_e1_text'), function () { S.fuehreAus('palette'); }),
       karte(T('wk_e2_titel'), T('wk_e2_text'), function () { S.fuehreAus('teilen'); }),
-      karte(T('wk_e3_titel'), T('wk_e3_text'), function () { S.agentFormOffen = true; S.z.ansicht = 'agenten'; S.z.seiteLinks = true; S.merke(); S.melde('layout'); S.melde('seite'); }),
+      karte(T('wk_e3_titel'), T('wk_e3_text'), function () { S.z.ansicht = 'agenten'; S.z.seiteLinks = true; S.oeffne('agent-neu'); S.melde('layout'); S.melde('seite'); }),
       karte(T('wk_e4_titel'), T('wk_e4_text'), function () { S.fuehreAus('thema'); })
     ]);
     const links = el('div', {}, [

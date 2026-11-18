@@ -5,7 +5,7 @@
   const E = S.editor = {};
   let felder = []; /* je Gruppe: {pfad, v, male, zeiger, roll, ta} oder null */
 
-  function nameVon(p) { return p === 'willkommen' ? T('wk_reiter') : S.dateien[p].name; }
+  function nameVon(p) { return S.istSonder(p) ? T(S.SONDER[p].name) : S.dateien[p].name; }
 
   /* Die Datei bekommt ein Textmodell. d.inhalt bleibt als Text lesbar und setzbar (Speichern, Suche, Agent lesen ihn unverändert). */
   function bindeDatei(d) {
@@ -28,7 +28,7 @@
     return el('div', {
       class: 'reiter' + (akt ? ' aktiv' : '') + (S.ungespeichert(p) ? ' ungespeichert' : ''),
       role: 'tab', 'aria-selected': akt ? 'true' : 'false', tabindex: akt ? '0' : '-1',
-      title: p === 'willkommen' ? name : p, data: { pfad: p },
+      title: S.istSonder(p) ? name : p, data: { pfad: p },
       on: {
         click: function () { S.oeffne(p, gi); },
         auxclick: function (ev) { if (ev.button === 1) { ev.preventDefault(); S.schliesse(p, gi); } },
@@ -44,7 +44,7 @@
         }
       }
     }, [
-      S.sym(p === 'willkommen' ? 'marke' : 'datei', 14),
+      S.sym(S.istSonder(p) ? S.SONDER[p].sym : 'datei', 14),
       el('span', { class: 'reiter-name' + (d && d.git ? ' name-' + d.git : ''), text: name }),
       d && d.git ? el('span', { class: 'git git-' + d.git, text: d.git, title: T(d.git === 'U' ? 'git_neu' : 'git_geaendert') }) : null,
       zu
@@ -115,6 +115,7 @@
     }, [el('div', { class: 'gruppe-kopf' }, [leiste, aktionen])]);
     felder[gi] = null;
     if (g.aktiv === 'willkommen') kasten.appendChild(S.willkommen.baue());
+    else if (S.istSonder(g.aktiv) && S.sonderBau[g.aktiv]) kasten.appendChild(S.sonderBau[g.aktiv]());
     else if (S.dateien[g.aktiv]) {
       kasten.appendChild(brotkrumen(g.aktiv));
       kasten.appendChild(baueEditor(gi, S.dateien[g.aktiv]));

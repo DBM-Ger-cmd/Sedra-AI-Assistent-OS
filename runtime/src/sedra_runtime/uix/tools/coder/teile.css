@@ -140,3 +140,14 @@
 /* Suchen und Ersetzen in der Datei (Strg+F). */
 .t-coder .finde-leiste { position: absolute; top: 4px; right: 18px; z-index: 6; display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: var(--bg-karte); border: 1px solid var(--rand); border-radius: 4px; }
 .t-coder .finde-leiste .feld { width: 150px; }
+
+/* Seite „Neuer Agent“ im mittleren Bereich (agent_seite.js): scrollender Teil und feste Fußzeile mit dem Knopf */
+.t-coder .agent-seite { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.t-coder .agent-seite-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 14px 24px; max-width: 900px; }
+.t-coder .agent-seite-body h1 { margin: 0 0 4px; font-size: 20px; font-weight: 500; color: var(--text-stark); }
+.t-coder .agent-seite-body p { margin: 0 0 12px; }
+.t-coder .agent-seite-spalten { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; align-items: start; }
+.t-coder .agent-seite-spalten .breit { grid-column: 1 / -1; }
+.t-coder .agent-feld { display: flex; flex-direction: column; gap: 4px; }
+.t-coder .agent-seite-fuss { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 24px; border-top: 1px solid var(--rand); }
+.t-coder .agent-seite-fuss .knopf { padding: 7px 18px; font-weight: 600; }

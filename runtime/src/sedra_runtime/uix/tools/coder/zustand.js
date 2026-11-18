@@ -41,11 +41,15 @@
     const e = (name.split('.').pop() || '').toLowerCase();
     return { js: 'js', mjs: 'js', py: 'py', yaml: 'yaml', yml: 'yaml', md: 'md', json: 'json', css: 'css', html: 'html', htm: 'html', sh: 'sh', bash: 'sh', zsh: 'sh' }[e] || 'txt';
   };
-  S.gibt = function (p) { return p === 'willkommen' || Object.prototype.hasOwnProperty.call(S.dateien, p); };
+  /* Sonder-Reiter sind keine Dateien: Willkommen und die Seite „Neuer Agent“ (agent_seite.js). Name (Textschlüssel) und Symbol je Reiter; gezeichnet über S.sonderBau. */
+  S.SONDER = { willkommen: { name: 'wk_reiter', sym: 'marke' }, 'agent-neu': { name: 'ag_neu', sym: 'agent' } };
+  S.sonderBau = S.sonderBau || {};
+  S.istSonder = function (p) { return Object.prototype.hasOwnProperty.call(S.SONDER, p); };
+  S.gibt = function (p) { return S.istSonder(p) || Object.prototype.hasOwnProperty.call(S.dateien, p); };
   S.ungespeichert = function (p) { const d = S.dateien[p]; return !!d && d.inhalt !== d.gespeichert; };
   S.aktiveDatei = function () {
     const g = S.gruppen[S.aktiveGruppe];
-    return g && g.aktiv !== 'willkommen' ? S.dateien[g.aktiv] || null : null;
+    return g && !S.istSonder(g.aktiv) ? S.dateien[g.aktiv] || null : null;
   };
 
   /* Gemerkte Reiter wiederherstellen, nur vorhandene Pfade. */

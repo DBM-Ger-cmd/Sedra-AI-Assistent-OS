@@ -395,6 +395,23 @@ class Http(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(json.loads(text)["status"], ("no_model", "completed", "failed"))
 
+    def test_agent_anlegen_wie_die_ide_es_sendet(self):
+        """Genau der Körper, den das Formular der IDE schickt (Cloud-Weg, Standardwerte), über das Gate des Coder-Werkzeugs."""
+        body = {"name": "Agent 1", "route": "cloud", "provider": "nvidia", "model": "google/gemma-4-31b-it", "projekt": "",
+                "rolle": "allgemein", "anweisung": "", "temperatur": 0.3, "max_token": 1500, "vorlage": ""}
+        status, text = self.senden("POST", "/api/uix/coder/agenten", body)
+        self.assertEqual(status, 200, text)
+        agent = json.loads(text)["agent"]
+        self.assertEqual((agent["name"], agent["route"], agent["provider"], agent["model"], agent["projekt"]), ("Agent 1", "cloud", "nvidia", "google/gemma-4-31b-it", ""))
+        status, text = self.senden("GET", "/api/uix/coder/agenten")
+        self.assertEqual((status, [a["id"] for a in json.loads(text)["agenten"]]), (200, [agent["id"]]))
+        lokal = dict(body, route="lokal", provider="", model="qwen3.5-9b-mtp", name="Agent 2", vorlage="pruefer", rolle="pruefer")
+        status, text = self.senden("POST", "/api/uix/coder/agenten", lokal)
+        self.assertEqual(status, 200, text)
+        self.assertEqual(self.senden("GET", "/api/uix/coder/ketten")[0], 200)
+        self.assertEqual(self.senden("POST", "/api/uix/coder/agenten", dict(body, route="mond"))[0], 400)
+        self.assertEqual(self.senden("POST", "/api/uix/coder/agenten", body, werkzeug="anderes")[0], 403)
+
     def test_fremdes_werkzeug_und_schlechte_eingabe(self):
         self.assertEqual(self.senden("POST", "/api/uix/coder/agent", {"projekt": self.pid, "text": "hi"}, werkzeug="anderes")[0], 403)
         status, _ = self.senden("POST", "/api/uix/coder/agent", {"projekt": self.pid, "text": ""})
