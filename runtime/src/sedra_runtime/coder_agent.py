@@ -27,6 +27,61 @@ MODUS_HINWEIS = {
     'plan': 'Modus Plan: erst einen kurzen Plan in Schritten nennen, noch keinen fertigen Code.',
     'act': 'Modus Act: den Vorschlag direkt ausarbeiten (Codeblöcke), weiterhin ohne etwas zu speichern.',
 }
+# Rollen nach dem Vorbild der drei Rollen in Hermes (Planer, Coder, Prüfer, Rückblick); jeder Agent hat eine, dazu eine eigene Anweisung
+ROLLEN = ('allgemein', 'planer', 'coder', 'pruefer', 'rueckblick')
+ROLLEN_HINWEIS = {
+    'allgemein': '',
+    'planer': 'Rolle Planer: zerlege die Aufgabe in kleine, prüfbare Schritte und schreibe keinen fertigen Code.',
+    'coder': 'Rolle Coder: setze genau einen Schritt um (Codeblöcke mit Dateiname) und begründe kurz.',
+    'pruefer': 'Rolle Prüfer: lies, prüfe und urteile mit Belegen; ändere nichts, schlage nur Korrekturen vor.',
+    'rueckblick': 'Rolle Rückblick: fasse zusammen, was gelungen ist, was nicht und was daraus folgt.',
+}
+VORLAGE_ID = re.compile(r'[a-z0-9][a-z0-9-]{0,31}')          # Kennung einer Harness-Vorlage (SEDRA-Rolle), wie in harness/vorlagen.py
+ROLLENTEXT_MAX = 6000
+# Vorgaben je SEDRA-Rolle (Harness-Vorlage): Hermes-Rolle, Temperatur, Antwortlänge. Die Oberfläche setzt sie beim Wählen; der Captain kann sie ändern.
+ROLLEN_VORGABEN = {
+    'pruefer': {'rolle': 'pruefer', 'temperatur': 0.1, 'max_token': 1500},
+    'bauagent': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 3000},
+    'modellierer': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 3000},
+    'desktop-designer': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 3000},
+    'n8n-workflow-manager': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 1500},
+    'prozessmodellierer': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
+    'manager': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
+    'vorarbeiter': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
+    'rueckblick': {'rolle': 'rueckblick', 'temperatur': 0.3, 'max_token': 1500},
+    'masterchat': {'rolle': 'allgemein', 'temperatur': 0.3, 'max_token': 1500},
+}
+# Rollen, die ein anderes Modell als der Coder brauchen (Unabhängigkeit, WQ-2 der Vorlage Prüfer)
+UNABHAENGIG_VON = {'pruefer': ('bauagent', 'modellierer', 'desktop-designer', 'n8n-workflow-manager')}
+ANWEISUNG_MAX = 1500
+TEMPERATUR = (0.0, 1.0)
+TOKEN = (200, 3000)
+
+
+def optionen(payload) -> dict:
+    """Die Optionen eines Agenten (Rolle, Anweisung, Temperatur, Antwortlänge) mit Standardwerten; ungültige Werte sind ein Kennwort."""
+    rolle = str(payload.get('rolle') or 'allgemein')
+    if rolle not in ROLLEN:
+        raise ValueError('invalid_role')
+    anweisung = payload.get('anweisung') or ''
+    if not isinstance(anweisung, str) or len(anweisung) > ANWEISUNG_MAX:
+        raise ValueError('invalid_instruction')
+    temp = payload.get('temperatur', 0.3)
+    token = payload.get('max_token', ANTWORT_TOKEN)
+    if isinstance(temp, bool) or not isinstance(temp, (int, float)) or not TEMPERATUR[0] <= temp <= TEMPERATUR[1]:
+        raise ValueError('invalid_temperature')
+    if isinstance(token, bool) or not isinstance(token, int) or not TOKEN[0] <= token <= TOKEN[1]:
+        raise ValueError('invalid_tokens')
+    vorlage = payload.get('vorlage') or ''
+    if not isinstance(vorlage, str) or (vorlage and not VORLAGE_ID.fullmatch(vorlage)):
+        raise ValueError('invalid_template')
+    return {'rolle': rolle, 'anweisung': anweisung.strip(), 'temperatur': float(temp), 'max_token': token, 'vorlage': vorlage}
+
+
+def rollentext(vorlage: dict, text: str) -> str:
+    """Der Systemzusatz für eine SEDRA-Rolle (Harness-Vorlage). In der IDE gibt es keine Werkzeuge: Werkzeuge im Rollentext werden zu Vorschlägen im Text."""
+    return (f'Du übernimmst die SEDRA-Rolle „{vorlage.get("name") or vorlage.get("id")}“. In der Sedra IDE hast du keine Werkzeuge und kannst nichts speichern '
+            f'oder ausführen; was im Rollentext mit Werkzeugen geschieht, beschreibst du als Vorschlag im Text. Rollentext:\n{text[:ROLLENTEXT_MAX]}')
 
 
 def pruefe(payload) -> dict:
@@ -63,7 +118,7 @@ def pruefe(payload) -> dict:
             raise ValueError('invalid_history')
         turns.append({'role': h['role'], 'content': h['content'][:TEXT_MAX]})
     return {'projekt': projekt, 'text': text, 'route': route, 'modus': modus, 'provider': anbieter, 'model': modell,
-            'dateien': list(dict.fromkeys(dateien)), 'history': turns}
+            'dateien': list(dict.fromkeys(dateien)), 'history': turns, **optionen(payload)}
 
 
 def kontext(pfade, lese):
@@ -100,6 +155,12 @@ def kontext(pfade, lese):
 
 def nachrichten(p, kontext_text):
     system = SYSTEM + ' ' + MODUS_HINWEIS[p['modus']]
+    if ROLLEN_HINWEIS[p['rolle']]:
+        system += ' ' + ROLLEN_HINWEIS[p['rolle']]
+    if p.get('vorlage_text'):
+        system += '\n\n' + p['vorlage_text']
+    if p['anweisung']:
+        system += ' Zusätzliche Anweisung für diesen Agenten: ' + p['anweisung']
     frage = (kontext_text + '\n\n--- Frage ---\n' if kontext_text else '') + p['text']
     return [{'role': 'system', 'content': system}, *p['history'], {'role': 'user', 'content': frage}]
 

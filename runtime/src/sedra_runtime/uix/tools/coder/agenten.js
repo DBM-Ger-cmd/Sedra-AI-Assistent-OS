@@ -53,13 +53,50 @@
     const modell = el('select', { class: 'feld', 'aria-label': T('ag_modell_wahl'), data: { fid: 'ca:modell' } },
       S.wege.map(function (w) { return el('option', { value: w.id, text: w.name }); }));
     modell.value = S.wegGewaehlt || '';
+    /* Optionen nach dem Hermes-Vorbild: Rolle (Planer, Coder, Prüfer, Rückblick), eigene Anweisung, Temperatur, Antwortlänge */
+    function wahl(fid, label, werte, vorgabe) {
+      const s = el('select', { class: 'feld', 'aria-label': T(label), data: { fid: fid } },
+        werte.map(function (w) { return el('option', { value: String(w[0]), text: T(w[1]) }); }));
+      s.value = String(vorgabe);
+      return [el('span', { class: 'zeile-neben', text: T(label) }), s];
+    }
+    /* SEDRA-Rolle (Harness-Vorlage): Manager, Prüfer, Bauagent …; der Rollentext kommt vom Server, die Beschreibung steht darunter */
+    const vorlage = el('select', { class: 'feld', 'aria-label': T('ag_vorlage'), data: { fid: 'ca:vorlage' } },
+      [el('option', { value: '', text: T('ag_vorlage_keine') })].concat((S.vorlagen || []).map(function (v) { return el('option', { value: v.id, text: v.name }); })));
+    const vorlageInfo = el('span', { class: 'zeile-neben', text: '' });
+    const rolle = wahl('ca:rolle', 'ag_rolle', [['allgemein', 'ro_allgemein'], ['planer', 'ro_planer'], ['coder', 'ro_coder'], ['pruefer', 'ro_pruefer'], ['rueckblick', 'ro_rueckblick']], 'allgemein');
+    const temp = wahl('ca:temp', 'ag_temperatur', [[0.1, 'te_genau'], [0.3, 'te_ausgewogen'], [0.7, 'te_kreativ']], 0.3);
+    const laenge = wahl('ca:laenge', 'ag_laenge', [[600, 'la_kurz'], [1500, 'la_normal'], [3000, 'la_lang']], 1500);
+    /* Unabhängigkeit (WQ-2): ein Prüfer soll nicht auf demselben Modell laufen wie ein Bau-Agent; die Warnung erscheint, sonst nichts */
+    const warnung = el('span', { class: 'zeile-neben', role: 'status', text: '' });
+    function pruefeUnabhaengig() {
+      const v = (S.vorlagen || []).filter(function (x) { return x.id === vorlage.value; })[0];
+      const gleich = v && (v.unabhaengig_von || []).length && (S.eigeneAgenten || []).some(function (a) {
+        return (v.unabhaengig_von.indexOf(a.vorlage) >= 0) && (a.route === 'lokal' ? 'lokal' : 'cloud:' + a.provider) === modell.value;
+      });
+      warnung.textContent = gleich ? T('ag_unabhaengig') : '';
+    }
+    const empfehlung = el('span', { class: 'zeile-neben', role: 'status', text: '' });
+    vorlage.addEventListener('change', function () {            /* die Vorgaben der SEDRA-Rolle setzen; der Captain kann sie danach ändern */
+      const v = (S.vorlagen || []).filter(function (x) { return x.id === vorlage.value; })[0];
+      vorlageInfo.textContent = v ? v.beschreibung : '';
+      const emp = v && v.empfohlen && v.empfohlen.modell;           /* das Modell, das die Vorlage empfiehlt (aus dem Rezept des Captains) */
+      const gleich = !!emp && S.gleichesModell(emp, S.lokalesModell);
+      empfehlung.textContent = emp ? T('ag_empfohlen', emp) + ' · ' + (gleich ? T('ag_geladen_ja') : T('ag_geladen_nein', S.lokalesModell || '–')) : '';
+      if (gleich && S.wege.some(function (w) { return w.id === 'lokal'; })) modell.value = 'lokal';
+      if (v && v.vorgabe && v.vorgabe.rolle) { rolle[1].value = v.vorgabe.rolle; temp[1].value = String(v.vorgabe.temperatur); laenge[1].value = String(v.vorgabe.max_token); }
+      pruefeUnabhaengig();
+    });
+    modell.addEventListener('change', pruefeUnabhaengig);
+    const anweisung = el('textarea', { class: 'feld', rows: '3', maxlength: '1500', placeholder: T('ag_anweisung_platz'), 'aria-label': T('ag_anweisung_platz'), data: { fid: 'ca:anweisung' } });
     const anlegen = el('button', { type: 'button', data: { fid: 'ca:anlegen' }, on: { click: async function () {
-      const id = await S.neuerAgent(modell.value, name.value);
+      const id = await S.neuerAgent(modell.value, name.value, { rolle: rolle[1].value, anweisung: anweisung.value, temperatur: Number(temp[1].value), max_token: Number(laenge[1].value), vorlage: vorlage.value });
       if (id) { S.agentFormOffen = false; S.melde('seite'); }
     } } }, [T('ag_anlegen')]);
     const hinweis = S.wege.length ? null : el('div', { class: 'leer', text: T('weg_keine') });
     return el('div', { class: 'agent-formular', style: 'padding:6px 4px;display:flex;flex-direction:column;gap:6px' }, [
-      el('span', { class: 'zeile-name', text: T('ag_modell_wahl') }), modell, name, anlegen, hinweis
+      el('span', { class: 'zeile-name', text: T('ag_modell_wahl') }), modell, name,
+      el('span', { class: 'zeile-neben', text: T('ag_vorlage') }), vorlage, vorlageInfo, empfehlung, ...rolle, ...temp, ...laenge, warnung, anweisung, anlegen, hinweis
     ]);
   }
 

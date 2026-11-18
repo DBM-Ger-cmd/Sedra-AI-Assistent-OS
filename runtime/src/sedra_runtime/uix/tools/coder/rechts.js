@@ -92,9 +92,25 @@
       k.appendChild(el('div', { class: 'agent-kopf' }, [S.sym('agent', 36), el('span', { text: echter.name }),
         el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : 'bereit'), text: T(laeuft ? 'ag_denkt' : 'weg_bereit') })]));
       [['dt_modell', weg ? weg.name : (echter.model || echter.route)], ['dt_weg', echter.route === 'lokal' ? T('dt_lokal') : T('dt_cloud', echter.provider)],
-        ['dt_projekt', echter.projekt || T('dt_ohne_projekt')], ['dt_nachrichten', String((S.agentChats[echter.id] || []).length)]].forEach(function (p) {
+        ['dt_projekt', echter.projekt || T('dt_ohne_projekt')], ['ag_vorlage', ((S.vorlagen || []).filter(function (v) { return v.id === echter.vorlage; })[0] || {}).name || T('ag_vorlage_keine')],
+        ['ag_rolle', T('ro_' + (echter.rolle || 'allgemein'))],
+        ['ag_temperatur', String(echter.temperatur)], ['ag_laenge', String(echter.max_token) + ' Token'],
+        ['dt_nachrichten', String((S.agentChats[echter.id] || []).length)]].forEach(function (p) {
         k.appendChild(el('div', { class: 'eigenschaft' }, [el('span', { text: T(p[0]) }), el('span', { text: p[1] })]));
       });
+      if (echter.post) k.appendChild(el('div', { class: 'eigenschaft' }, [el('span', { text: T('ag_post') }), el('span', { text: String(echter.post) })]));
+      /* Austausch: die letzte Antwort an einen anderen Agenten weitergeben; seine Antwort kommt zurück */
+      const andere = (S.eigeneAgenten || []).filter(function (x) { return x.id !== echter.id; });
+      if (andere.length) {
+        const ziel = el('select', { class: 'feld', 'aria-label': T('ag_weiterleiten'), data: { fid: 'dt:ziel' } },
+          andere.map(function (x) { return el('option', { value: x.id, text: x.name }); }));
+        k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_austausch') }), ziel,
+          el('button', { class: 'knopf', type: 'button', data: { fid: 'dt:weiter' }, on: { click: function () { S.leiteWeiter(echter.id, ziel.value); } } }, [T('ag_weiterleiten')])]));
+      } else k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_kein_zweiter') })]));
+      if (echter.anweisung) k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_anweisung_platz') }), el('div', { text: echter.anweisung })]));
+      k.appendChild(el('div', { class: 'feld-rand' }, [
+        el('button', { class: 'knopf still', type: 'button', data: { fid: 'dt:entfernen' }, on: { click: function () { S.entferneAgent(echter.id); } } }, [T('ag_entfernen')])
+      ]));
       return [k];
     }
     const a = S.z.beispiel ? S.AGENTEN.filter(function (x) { return x.id === S.agentGewaehlt; })[0] : null;

@@ -178,6 +178,59 @@ class Hub(unittest.TestCase):
         out = self.hub.coder_modelle()
         self.assertEqual(out["lokal"]["modell"], "test-modell")
 
+    def test_modelle_nennt_sedra_rollen_mit_empfehlung(self):
+        rollen = {r["id"]: r for r in self.hub.coder_modelle()["rollen"]}
+        self.assertIn("pruefer", rollen)
+        self.assertEqual(rollen["pruefer"]["vorgabe"]["rolle"], "pruefer")
+        self.assertIn("bauagent", rollen["pruefer"]["unabhaengig_von"])
+        self.assertEqual(rollen["pruefer"]["empfohlen"]["rezept"], "verifier.llama_gemma")
+        self.assertNotIn("system", rollen["pruefer"], "der Rollentext bleibt auf dem Server")
+
+    def agent(self, **kw):
+        eingabe = {"name": "A", "route": "lokal", "projekt": self.pid}
+        eingabe.update(kw)
+        return self.hub.coder_agenten_neu(eingabe)["agent"]
+
+    def test_agent_antwortet_mit_rolle_optionen_und_merkt_verlauf(self):
+        ctl = self.modell_da("Plan steht")
+        a = self.agent(vorlage="pruefer", rolle="pruefer", anweisung="nur Belege", temperatur=0.1, max_token=800)
+        out = self.hub.coder_agent({"agent": a["id"], "text": "Prüfe main", "dateien": ["main.py"]})
+        self.assertEqual(out["status"], "completed")
+        gesehen = ctl.gesehen[0]
+        system = gesehen["messages"][0]["content"]
+        self.assertIn("SEDRA-Rolle", system)
+        self.assertIn("Rolle Prüfer", system)
+        self.assertIn("nur Belege", system)
+        self.assertEqual((gesehen["temperature"], gesehen["max_tokens"]), (0.1, 800))
+        verlauf = self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"]
+        self.assertEqual([h["role"] for h in verlauf], ["user", "assistant"])
+
+    def test_austausch_leitet_weiter_und_legt_post_ab(self):
+        ctl = self.modell_da("Antwort von B")
+        a, b = self.agent(name="Planer"), self.agent(name="Coder")
+        out = self.hub.coder_agenten_neu({"id": a["id"], "an": b["id"], "weiterleiten": True, "text": "Schritt 1 umsetzen"})
+        self.assertEqual(out["antwort"]["antwort"], "Antwort von B")
+        self.assertIn("Nachricht von Agent „Planer“", json.dumps(ctl.gesehen[0]["messages"], ensure_ascii=False))
+        agenten = {x["id"]: x for x in self.hub.coder_agenten_lesen()["agenten"]}
+        self.assertEqual((agenten[a["id"]]["post"], agenten[b["id"]]["post"]), (1, 0))
+        self.assertEqual(len(agenten[b["id"]]["verlauf"]), 2, "der Empfänger hat die Nachricht und seine Antwort im Verlauf")
+        # die nächste Frage des Absenders bekommt den Post vorangestellt; danach ist er zugestellt
+        self.hub.coder_agent({"agent": a["id"], "text": "Wie weiter?", "dateien": []})
+        frage = ctl.gesehen[-1]["messages"][-1]["content"]
+        self.assertIn("Rückmeldungen anderer Agenten", frage)
+        self.assertIn("Antwort von B", frage)
+        self.assertTrue(frage.endswith("Wie weiter?"))
+        self.assertEqual({x["id"]: x["post"] for x in self.hub.coder_agenten_lesen()["agenten"]}[a["id"]], 0)
+
+    def test_austausch_fehler_und_ohne_rueckgabe(self):
+        self.modell_da()
+        a, b = self.agent(name="A"), self.agent(name="B")
+        for bad in ({"id": a["id"], "an": a["id"]}, {"id": a["id"], "an": "CA-00000000"}, {"id": a["id"], "an": b["id"], "text": ""}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                self.hub.coder_agenten_neu({**bad, "weiterleiten": True, **({"text": "x"} if "text" not in bad else {})})
+        self.hub.coder_agenten_neu({"id": a["id"], "an": b["id"], "weiterleiten": True, "text": "hallo", "zurueck": False})
+        self.assertEqual({x["id"]: x["post"] for x in self.hub.coder_agenten_lesen()["agenten"]}[a["id"]], 0)
+
 
 class Http(unittest.TestCase):
     def setUp(self):

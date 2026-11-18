@@ -1296,7 +1296,21 @@ class UIXHub:
         """Welche Wege der Coder-Agent hat (lokales Modell geladen, Cloud-Anbieter bereit). Nur lesen, keine Schlüssel."""
         server = getattr(self.runtime, 'llama_server', None)
         geladen = server.loaded_models() if server is not None else []
-        return coder_agent.modelle(cloud_settings.view(self.runtime.project_root, self.runtime.cloud_key_store, os.environ), geladen)
+        out = coder_agent.modelle(cloud_settings.view(self.runtime.project_root, self.runtime.cloud_key_store, os.environ), geladen)
+        out['rollen'] = self._coder_rollen()
+        return out
+
+    def _coder_rollen(self):
+        """Die SEDRA-Rollen (Harness-Vorlagen: Manager, Prüfer, Bauagent …) mit Name und Beschreibung; ohne Systemtext, ohne Werkzeuge, ungültige fehlen."""
+        from .harness import vorlagen as harness_vorlagen
+        try: alle = harness_vorlagen.liste(self.project_root)
+        except Exception: return []
+        try: rezepte = {r['id']: r for r in self._routing_recipes()}          # die Rezepte des Captains: Vorlage nennt die Rezept-ID, das Rezept das Modell
+        except Exception: rezepte = {}
+        return [{'id': v['id'], 'name': v['name'], 'beschreibung': str(v.get('beschreibung') or '')[:300],
+                 'vorgabe': coder_agent.ROLLEN_VORGABEN.get(v['id'], {}), 'unabhaengig_von': list(coder_agent.UNABHAENGIG_VON.get(v['id'], ())),
+                 'empfohlen': {'rezept': str(v.get('modell') or ''), 'modell': str((rezepte.get(v.get('modell')) or {}).get('model') or '')}}
+                for v in alle if not v.get('fehler')]
 
     def _coder_agenten_datei(self):
         return Path(self.runtime.project_root) / 'local_config' / 'coder_agenten.json'
@@ -1313,10 +1327,22 @@ class UIXHub:
         return {'quelle': 'ok', 'agenten': coder_agenten.sicht(z)}
 
     def coder_agenten_neu(self, payload):
-        """Einen Agenten anlegen: Name, Weg, Modell, Projekt. Der Schalter des Captains für die Cloud gilt beim Fragen, nicht hier."""
-        eingabe = coder_agenten.pruefe_neu(payload)
+        """Einen Agenten anlegen (Name, Weg, Modell, Projekt, Rolle, Anweisung, Temperatur, Antwortlänge); mit `id` ändern, mit `id` und
+        `loeschen` entfernen. Der Schalter des Captains für die Cloud gilt beim Fragen, nicht hier."""
+        aid = payload.get('id') if isinstance(payload, dict) else None
+        if aid and payload.get('weiterleiten') is True:          # Austausch zwischen Agenten (ruft die Frage auf, darum außerhalb der Sperre)
+            return self.coder_agenten_weiter(payload)
         with coder_agenten.LOCK:
-            z, a = coder_agenten.anlegen(self._coder_agenten_laden(), eingabe)
+            z = self._coder_agenten_laden()
+            if aid and payload.get('loeschen') is True:
+                z = coder_agenten.entfernen(z, aid)
+                atomic_write_json(self._coder_agenten_datei(), z)
+                return {'quelle': 'ok', 'entfernt': aid}
+            if aid:
+                z = coder_agenten.aendern(z, aid, payload)
+                a = coder_agenten.finde(z, aid)
+            else:
+                z, a = coder_agenten.anlegen(z, coder_agenten.pruefe_neu(payload))
             atomic_write_json(self._coder_agenten_datei(), z)
         return {'quelle': 'ok', 'agent': coder_agenten.sicht({'agenten': [a]})[0]}
 
@@ -1326,20 +1352,30 @@ class UIXHub:
         Mit `agent` (eigener Agent, coder_agenten.py) gelten Weg, Modell und Verlauf des Agenten; die Antwort wird dort gemerkt.
         Ins Audit kommen Weg, Anbieter, Modell, Zahl der Dateien und Ausgang, nie Fragen- oder Dateitext."""
         ag = None
+        vorspann = ''
         aid = payload.get('agent') if isinstance(payload, dict) else None
         if aid:
             with coder_agenten.LOCK: ag = coder_agenten.finde(self._coder_agenten_laden(), aid)
             if ag is None: raise ValueError('invalid_agent')
+            frage_roh = str(payload.get('text') or '')
+            vorspann = coder_agenten.post_vorspann(ag, coder_agent.TEXT_MAX - len(frage_roh))          # Rückmeldungen anderer Agenten vor die Frage
+            if vorspann: payload = {**payload, 'text': vorspann + frage_roh}
             payload = {**payload, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': ag['projekt'],
-                       'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:]}
+                       'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:], 'rolle': ag['rolle'], 'anweisung': ag['anweisung'],
+                       'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage']}
         p = coder_agent.pruefe(payload)
+        if p['vorlage']:                                     # SEDRA-Rolle: der Systemtext der Harness-Vorlage (nur Text, ohne ihre Werkzeuge)
+            from .harness import vorlagen as harness_vorlagen
+            try: v = harness_vorlagen.laden(self.project_root, p['vorlage'])
+            except harness_vorlagen.VorlageFehler: raise ValueError('invalid_template')
+            p['vorlage_text'] = coder_agent.rollentext(v, str(v.get('system') or ''))
         text, belegt, ausgelassen = coder_agent.kontext(p['dateien'], lambda pf: self.coder_datei(p['projekt'], pf))
         messages = coder_agent.nachrichten(p, text)
         kopf = {'route': p['route'], 'modus': p['modus'], 'kontext': belegt, 'ausgelassen': ausgelassen}
         if p['route'] == 'cloud':
             from . import labor
             cfg, pid = self._labor_provider({'provider': p['provider']})
-            res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, self.runtime.cloud_key_store, audit=self.runtime.audit, max_tokens=coder_agent.ANTWORT_TOKEN)
+            res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, self.runtime.cloud_key_store, audit=self.runtime.audit, max_tokens=p['max_token'])
             out = {**kopf, 'status': res.get('status'), 'modell': res.get('model') or p['model'], 'anbieter': pid}
             if res.get('status') == 'completed': out['antwort'] = res.get('reply') or ''
             else: out['gruende'] = [str(x)[:60] for x in (res.get('reasons') or [])]
@@ -1353,8 +1389,8 @@ class UIXHub:
                 modell = geladen[0].get('identifier') or geladen[0].get('modelKey')
                 with self.lock:
                     mission = rt.brain.create_mission('Coder-Agent: Frage an das lokale Modell', None, 'S1')
-                    res = rt.control.execute(mission, {'action': 'model_inference', 'provider': 'llama-cpp-server', 'model': modell, 'temperature': 0.3,
-                                                       'max_tokens': coder_agent.ANTWORT_TOKEN, 'messages': messages})
+                    res = rt.control.execute(mission, {'action': 'model_inference', 'provider': 'llama-cpp-server', 'model': modell, 'temperature': p['temperatur'],
+                                                       'max_tokens': p['max_token'], 'messages': messages})
                 if res.get('status') != 'completed':
                     out = {**kopf, 'status': 'failed', 'modell': modell, 'gruende': [str(res.get('reason_code') or res.get('error') or res.get('status'))[:60]]}
                 else:
@@ -1367,8 +1403,29 @@ class UIXHub:
         if ag is not None and out.get('status') == 'completed':
             with coder_agenten.LOCK:
                 z = coder_agenten.verlauf_anhaengen(self._coder_agenten_laden(), aid, p['text'], out.get('antwort') or '')
+                if vorspann: z = coder_agenten.post_leeren(z, aid)          # der Post ist mit dieser Antwort zugestellt
                 atomic_write_json(self._coder_agenten_datei(), z)
         return out
+
+    def coder_agenten_weiter(self, payload):
+        """Austausch: die Nachricht des Agenten `id` geht an den Agenten `an`; dessen Antwort kommt zurück und liegt als Post beim Absender
+        (außer `zurueck` ist false). Beide Seiten bleiben Text; es gibt keine Werkzeuge und keinen Schreibweg."""
+        von, an = payload.get('id'), payload.get('an')
+        text = str(payload.get('text') or '').strip()[:coder_agent.TEXT_MAX - 400]
+        if not text: raise ValueError('text_invalid')
+        if von == an: raise ValueError('same_agent')
+        with coder_agenten.LOCK:
+            z = self._coder_agenten_laden()
+            a_von, a_an = coder_agenten.finde(z, von), coder_agenten.finde(z, an)
+        if a_von is None or a_an is None: raise ValueError('invalid_agent')
+        rolle = a_von['name'] + (' · ' + a_von['vorlage'] if a_von['vorlage'] else '')
+        out = self.coder_agent({'agent': an, 'text': f'Nachricht von Agent „{rolle}“:\n{text}', 'modus': payload.get('modus') or 'plan', 'dateien': []})
+        if out.get('status') == 'completed' and payload.get('zurueck') is not False:
+            with coder_agenten.LOCK:
+                z = coder_agenten.post_ablegen(self._coder_agenten_laden(), von, a_an['name'], out.get('antwort') or '')
+                atomic_write_json(self._coder_agenten_datei(), z)
+        self.runtime.audit.append('CODER_AGENT_WEITER', component='uix', payload={'status': out.get('status'), 'zurueck': payload.get('zurueck') is not False})
+        return {'quelle': 'ok', 'antwort': out}
 
     def modules_view(self, payload=None):
         """Was geladen ist, was abgelehnt wurde und warum, welche Shell läuft – die eine Liste, die das Werkzeug zeichnet."""

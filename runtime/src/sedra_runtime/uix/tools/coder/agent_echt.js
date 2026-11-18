@@ -11,6 +11,15 @@
   S.wege = [];              /* [{ id, name, route, provider, model }], nur bereite */
   S.wegGewaehlt = null;
   S.wegeGeladen = false;
+  S.vorlagen = [];          /* [{ id, name, beschreibung, vorgabe, empfohlen: { rezept, modell } }] SEDRA-Rollen */
+  S.lokalesModell = '';     /* Name des geladenen lokalen Modells */
+
+  /* Sind zwei Modellnamen dasselbe Modell? Groß/klein und ein Ordnerteil davor (google/…) zählen nicht. */
+  S.gleichesModell = function (a, b) {
+    const n = function (x) { return String(x || '').toLowerCase().split('/').pop(); };
+    const x = n(a), y = n(b);
+    return !!x && !!y && (x === y || x.indexOf(y) >= 0 || y.indexOf(x) >= 0);
+  };
   S.eigeneAgenten = [];     /* [{ id, name, route, provider, model, projekt }] vom Server */
   S.agentWahl = null;       /* id des Agenten, dessen Chat gerade oben steht */
   S.agentChats = {};        /* id -> Liste der Zeilen (Chat) je Agent */
@@ -21,10 +30,12 @@
     if (!S.ctx || !S.ctx.api) return;                    /* die Modelle gibt es auch ohne Projekt */
     try {
       const m = await S.ctx.api(API + 'modelle');
+      S.lokalesModell = (m.lokal && m.lokal.modell) || '';
       if (m.lokal && m.lokal.bereit) S.wege.push({ id: 'lokal', name: T('weg_lokal', m.lokal.modell), route: 'lokal' });
       ((m.cloud && m.cloud.anbieter) || []).forEach(function (a) {
         S.wege.push({ id: 'cloud:' + a.id, name: T('weg_cloud', a.id, a.modell), route: 'cloud', provider: a.id, model: a.modell });
       });
+      S.vorlagen = m.rollen || [];                        /* SEDRA-Rollen (Harness-Vorlagen) zur Wahl beim Anlegen */
     } catch (e) { /* ohne Antwort bleibt die Liste leer, der Hinweis erklärt es */ }
     S.wegeGeladen = true;
     if (!S.wege.some(function (w) { return w.id === S.wegGewaehlt; })) S.wegGewaehlt = S.wege.length ? S.wege[0].id : null;
@@ -56,13 +67,15 @@
   };
 
   /* Einen neuen Agenten anlegen: Name und gewähltes Modell (wegId aus S.wege); Projekt ist das geöffnete. */
-  S.neuerAgent = async function (wegId, name) {
+  S.neuerAgent = async function (wegId, name, opt) {
+    const o = opt || {};                                  /* Optionen nach dem Hermes-Vorbild: Rolle, Anweisung, Temperatur, Antwortlänge */
     const weg = S.wege.filter(function (w) { return w.id === wegId; })[0];
     if (!weg) { S.sag(T('ag_kein_weg')); return null; }
     try {
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
         name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
-        projekt: S.echt.projekt ? S.echt.projekt.id : '' } });          /* ohne Projekt: Agent ohne Dateikontext */
+        projekt: S.echt.projekt ? S.echt.projekt.id : '',          /* ohne Projekt: Agent ohne Dateikontext */
+        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage } });
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -71,6 +84,17 @@
       S.sag(T('ag_fehler', String((e && e.message) || '?').slice(0, 80)));
       return null;
     }
+  };
+
+  /* Einen Agenten samt Verlauf entfernen. */
+  S.entferneAgent = async function (id) {
+    try {
+      await S.ctx.api(API + 'agenten', { method: 'POST', body: { id: id, loeschen: true } });
+      S.eigeneAgenten = S.eigeneAgenten.filter(function (a) { return a.id !== id; });
+      delete S.agentChats[id]; delete S.agentLaeuft[id];
+      if (S.agentWahl === id) S.agentWahl = null;
+      S.melde('seite'); S.melde('rechts'); S.melde('chat');
+    } catch (e) { S.sag(T('ag_fehler', String((e && e.message) || '?').slice(0, 80))); }
   };
 
   /* Geöffnete Dateien, die es im Projekt wirklich gibt: die aktive zuerst. */
@@ -97,6 +121,34 @@
       zeile.von = (res.modell || '?') + ' · ' + info + aus;
     } else { zeile.text = grundText(res); zeile.von = T('ag_hinweis') + aus; }
   }
+
+  /* Austausch: die letzte Antwort des Agenten vonId geht an den Agenten anId; dessen Antwort kommt zurück und steht in beiden Chats.
+     Beim Absender legt der Server sie als Post ab; sie geht vor seine nächste Frage (coder_agenten.py). */
+  S.leiteWeiter = async function (vonId, anId) {
+    const von = S.eigeneAgenten.filter(function (a) { return a.id === vonId; })[0];
+    const an = S.eigeneAgenten.filter(function (a) { return a.id === anId; })[0];
+    if (!von || !an || vonId === anId) return;
+    const quelle = (S.agentChats[vonId] || []).filter(function (z) { return !z.ich && z.text && z.text !== T('ag_denkt'); }).pop();
+    if (!quelle) { S.sag(T('ag_nichts_weiter')); return; }
+    if (S.agentLaeuft[anId]) { S.sag(T('ag_laeuft')); return; }
+    const ziel = S.agentChats[anId];
+    ziel.push({ von: T('ag_von', von.name), ich: true, text: quelle.text });
+    const zeile = { von: an.name, ich: false, text: T('ag_denkt') };
+    ziel.push(zeile);
+    S.agentLaeuft[anId] = true;
+    S.melde('chat'); S.melde('seite'); S.melde('rechts');
+    try {
+      const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: { id: vonId, an: anId, weiterleiten: true, text: quelle.text, modus: S.z.agentModus === 'act' ? 'act' : 'plan' } });
+      antworte(zeile, r.antwort);
+      if (r.antwort && r.antwort.status === 'completed') S.agentChats[vonId].push({ von: T('ag_rueckmeldung', an.name), ich: false, text: r.antwort.antwort });
+    } catch (e) {
+      zeile.von = T('ag_hinweis');
+      zeile.text = T('ag_fehler', String((e && e.message) || '?').slice(0, 80));
+    }
+    S.agentLaeuft[anId] = false;
+    S.ladeAgenten();
+    S.melde('chat'); S.melde('seite'); S.melde('rechts');
+  };
 
   /* Eine Frage an einen Agenten. Verschiedene Agenten laufen nebeneinander; je Agent wartet die nächste Frage. */
   S.sende = async function (text) {
