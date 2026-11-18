@@ -18,7 +18,7 @@
 
   S.ladeWege = async function () {
     S.wege = []; S.wegeGeladen = false;
-    if (S.quelle !== 'echt' || !S.ctx || !S.ctx.api) return;
+    if (!S.ctx || !S.ctx.api) return;                    /* die Modelle gibt es auch ohne Projekt */
     try {
       const m = await S.ctx.api(API + 'modelle');
       if (m.lokal && m.lokal.bereit) S.wege.push({ id: 'lokal', name: T('weg_lokal', m.lokal.modell), route: 'lokal' });
@@ -36,7 +36,7 @@
 
   /* Die eigenen Agenten vom Server holen. Vorhandene Chat-Zeilen bleiben, damit eine laufende Antwort nicht verschwindet. */
   S.ladeAgenten = async function () {
-    if (S.quelle !== 'echt' || !S.ctx || !S.ctx.api) return;
+    if (!S.ctx || !S.ctx.api) return;
     try {
       const r = await S.ctx.api(API + 'agenten');
       S.eigeneAgenten = (r.agenten || []).map(function (a) {
@@ -58,10 +58,11 @@
   /* Einen neuen Agenten anlegen: Name und gewähltes Modell (wegId aus S.wege); Projekt ist das geöffnete. */
   S.neuerAgent = async function (wegId, name) {
     const weg = S.wege.filter(function (w) { return w.id === wegId; })[0];
-    if (!weg || !S.echt.projekt) { S.sag(T('ag_kein_weg')); return null; }
+    if (!weg) { S.sag(T('ag_kein_weg')); return null; }
     try {
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
-        name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '', projekt: S.echt.projekt.id } });
+        name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
+        projekt: S.echt.projekt ? S.echt.projekt.id : '' } });          /* ohne Projekt: Agent ohne Dateikontext */
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -74,6 +75,7 @@
 
   /* Geöffnete Dateien, die es im Projekt wirklich gibt: die aktive zuerst. */
   function kontextDateien() {
+    if (S.quelle !== 'echt') return [];                  /* ohne Projekt gibt es keinen Dateikontext */
     const g = S.gruppen[S.aktiveGruppe] || S.gruppen[0];
     const alle = [];
     if (g && g.aktiv) alle.push(g.aktiv);
@@ -98,7 +100,7 @@
 
   /* Eine Frage an einen Agenten. Verschiedene Agenten laufen nebeneinander; je Agent wartet die nächste Frage. */
   S.sende = async function (text) {
-    if (S.quelle !== 'echt') { urspruenglich(text); return; }
+    if (S.z.beispiel && S.quelle !== 'echt') { urspruenglich(text); return; }          /* Beispielmodus: nur Attrappe */
     text = String(text || '').trim();
     if (!text) return;
     let id = S.agentWahl;
@@ -111,7 +113,7 @@
     chat.push(zeile);
     S.agentLaeuft[id] = true;
     S.melde('chat'); S.melde('seite');
-    const body = { agent: id, projekt: agent.projekt, text: text, modus: S.z.agentModus === 'act' ? 'act' : 'plan', dateien: kontextDateien() };
+    const body = { agent: id, projekt: agent.projekt || '', text: text, modus: S.z.agentModus === 'act' ? 'act' : 'plan', dateien: kontextDateien() };
     try {
       const res = await S.ctx.api(API + 'agent', { method: 'POST', body: body });
       antworte(zeile, res);

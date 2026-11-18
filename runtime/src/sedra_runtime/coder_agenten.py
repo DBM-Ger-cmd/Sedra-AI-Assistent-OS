@@ -64,7 +64,7 @@ def pruefe_neu(payload) -> dict:
     if route == 'cloud' and (not coder_agent.ANBIETER.match(provider) or not model or len(model) > 120):
         raise ValueError('cloud_choice_invalid')
     projekt = str(payload.get('projekt') or '').strip()
-    if not projekt or len(projekt) > 60 or any(c in projekt for c in '/\\?# '):
+    if len(projekt) > 60 or any(c in projekt for c in '/\\?# '):          # leer = Agent ohne Projekt (kein Dateikontext)
         raise ValueError('invalid_project')
     return {'name': name, 'route': route, 'provider': provider if route == 'cloud' else '', 'model': model if route == 'cloud' else '', 'projekt': projekt}
 

@@ -25,6 +25,12 @@ class Rein(unittest.TestCase):
         p = ca.pruefe(self.gut())
         self.assertEqual((p["route"], p["modus"], p["dateien"]), ("lokal", "plan", ["src/main.py"]))
 
+    def test_pruefe_ohne_projekt_nur_ohne_dateien(self):
+        p = ca.pruefe(self.gut(projekt="", dateien=[]))
+        self.assertEqual((p["projekt"], p["dateien"]), ("", []))
+        with self.assertRaises(ValueError):
+            ca.pruefe(self.gut(projekt="", dateien=["src/main.py"]))
+
     def test_pruefe_lehnt_schlechtes_ab(self):
         for kw in ({"text": ""}, {"text": "x" * 4001}, {"route": "mond"}, {"modus": "zerstoere"}, {"projekt": "a/b"}, {"projekt": ""},
                    {"dateien": ["a"] * 6}, {"dateien": [1]}, {"dateien": "a"}, {"history": [{"role": "system", "content": "x"}]},

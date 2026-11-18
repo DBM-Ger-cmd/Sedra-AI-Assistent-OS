@@ -34,7 +34,7 @@ def pruefe(payload) -> dict:
     if not isinstance(payload, dict):
         raise ValueError('invalid_payload')
     projekt = str(payload.get('projekt') or '').strip()
-    if not projekt or len(projekt) > 60 or any(c in projekt for c in '/\\?# '):
+    if len(projekt) > 60 or any(c in projekt for c in '/\\?# '):          # ohne Projekt (leer) antwortet der Agent ohne Dateikontext
         raise ValueError('invalid_project')
     text = str(payload.get('text') or '').strip()
     if not text or len(text) > TEXT_MAX:
@@ -52,6 +52,8 @@ def pruefe(payload) -> dict:
     dateien = payload.get('dateien') or []
     if not isinstance(dateien, list) or len(dateien) > DATEIEN_MAX or not all(isinstance(d, str) and 0 < len(d) <= coder_lesen.PFAD_MAX for d in dateien):
         raise ValueError('invalid_files')
+    if dateien and not projekt:
+        raise ValueError('invalid_project')
     verlauf = payload.get('history') or []
     if not isinstance(verlauf, list) or len(verlauf) > 20:
         raise ValueError('invalid_history')

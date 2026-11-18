@@ -14,10 +14,15 @@ class AgentenTest(unittest.TestCase):
     def test_ungueltige_eingaben_werden_abgelehnt(self):
         for bad in ({'route': 'irgendwo', 'projekt': 'demo'},
                     {'route': 'cloud', 'provider': 'NV/X', 'model': 'm', 'projekt': 'demo'},
-                    {'route': 'lokal', 'projekt': '../x'},
-                    {'route': 'lokal', 'projekt': ''}):
+                    {'route': 'lokal', 'projekt': '../x'}):
             with self.assertRaises(ValueError):
                 ca.pruefe_neu(bad)
+
+    def test_agent_ohne_projekt(self):
+        a = ca.pruefe_neu({'name': 'Frei', 'route': 'lokal'})
+        self.assertEqual(a['projekt'], '')
+        z, neu = ca.anlegen(ca.bereinige({}), a)
+        self.assertEqual(ca.sicht(z)[0]['projekt'], '')
 
     def test_anlegen_verlauf_und_sicht(self):
         z = ca.bereinige({})

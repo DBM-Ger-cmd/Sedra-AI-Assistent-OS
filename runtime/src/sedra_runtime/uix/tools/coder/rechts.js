@@ -85,6 +85,18 @@
 
   function detail() {
     const k = el('div', { class: 'seite-inhalt' });
+    const echter = (S.quelle === 'echt' || !S.z.beispiel) ? (S.eigeneAgenten || []).filter(function (x) { return x.id === S.agentWahl; })[0] : null;
+    if (echter) {                                           /* Produktivmodus: der gewählte eigene Agent */
+      const weg = S.wege.filter(function (w) { return echter.route === 'lokal' ? w.id === 'lokal' : w.provider === echter.provider; })[0];
+      const laeuft = !!S.agentLaeuft[echter.id];
+      k.appendChild(el('div', { class: 'agent-kopf' }, [S.sym('agent', 36), el('span', { text: echter.name }),
+        el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : 'bereit'), text: T(laeuft ? 'ag_denkt' : 'weg_bereit') })]));
+      [['dt_modell', weg ? weg.name : (echter.model || echter.route)], ['dt_weg', echter.route === 'lokal' ? T('dt_lokal') : T('dt_cloud', echter.provider)],
+        ['dt_projekt', echter.projekt || T('dt_ohne_projekt')], ['dt_nachrichten', String((S.agentChats[echter.id] || []).length)]].forEach(function (p) {
+        k.appendChild(el('div', { class: 'eigenschaft' }, [el('span', { text: T(p[0]) }), el('span', { text: p[1] })]));
+      });
+      return [k];
+    }
     const a = S.z.beispiel ? S.AGENTEN.filter(function (x) { return x.id === S.agentGewaehlt; })[0] : null;
     if (!a) { k.appendChild(leer('leer_detail')); return [k]; }
     k.appendChild(el('div', { class: 'agent-kopf' }, [S.sym('agent', 36), el('span', { text: a.name }),

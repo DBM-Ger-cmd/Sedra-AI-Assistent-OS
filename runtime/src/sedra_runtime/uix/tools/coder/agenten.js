@@ -65,7 +65,7 @@
 
   S.ansichten.agenten = function () {
     const agenten = el('div', { role: 'list' });
-    if (S.quelle === 'echt') {
+    if (S.quelle === 'echt' || !S.z.beispiel) {          /* Produktivmodus: echte Agenten, auch ohne Projekt */
       (S.eigeneAgenten || []).forEach(function (a) { agenten.appendChild(eigenerAgent(a)); });
       agenten.appendChild(el('button', {
         class: 'listen-zeile', type: 'button', role: 'listitem', data: { fid: 'ca:neu' }, style: 'width:100%;padding-left:4px',
@@ -80,9 +80,9 @@
         }, [S.sym('agent', 14), el('span', { class: 'zeile-name', text: w.name }), el('span', { class: 'zustand aktiv', text: T('weg_bereit') })]));
       });
       if (!S.wege.length) agenten.appendChild(el('div', { class: 'leer', text: T(S.wegeGeladen ? 'weg_keine' : 'weg_laedt') }));
+      if (S.quelle !== 'echt') agenten.appendChild(el('div', { class: 'leer', text: T('ag_ohne_projekt') }));
     } else {
-      (S.z.beispiel ? S.AGENTEN : []).forEach(function (a) { agenten.appendChild(agentZeile(a)); });
-      if (!agenten.childElementCount) agenten.appendChild(el('div', { class: 'leer', text: T('ag_kein_projekt') }));
+      S.AGENTEN.forEach(function (a) { agenten.appendChild(agentZeile(a)); });
     }
 
     const letzte = el('div', { role: 'list' });
@@ -137,7 +137,7 @@
     const inhalt = el('div', { class: 'seite-inhalt' }, [
       el('div', { class: 'agent-kopf' }, [S.sym('agent', 44), el('span', { text: T('ag_frage') }),
         S.z.beispiel ? el('span', { class: 'beispiel-marke', text: T('beispiel') }) : null]),
-      S.abschnitt('abs:agenten', T('ag_liste'), agenten, el('span', { class: 'zahl', text: String(S.quelle === 'echt' ? S.wege.length : (S.z.beispiel ? S.AGENTEN.length : 0)) })),
+      S.abschnitt('abs:agenten', T('ag_liste'), agenten, el('span', { class: 'zahl', text: String(S.quelle === 'echt' || !S.z.beispiel ? (S.eigeneAgenten || []).length : S.AGENTEN.length) })),
       S.abschnitt('abs:letzte', T('ag_letzte'), letzte)
     ]);
     return { titel: T('an_agenten'), inhalt: inhalt, fuss: fuss };

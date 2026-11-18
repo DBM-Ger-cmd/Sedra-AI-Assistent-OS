@@ -29,6 +29,7 @@
       geruest(el);
       root.SIDE.starte();
       root.SIDE.ladeEcht();                     // echte Projektdateien, sonst bleiben die Beispiele
+      root.SIDE.ladeWege();                     // Modelle und eigene Agenten gibt es auch ohne Projekt
     },
     unmount(){ if(this.el) this.el.replaceChildren(); },
     actions(){ return []; }
