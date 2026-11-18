@@ -34,9 +34,27 @@
     ]);
   }
 
+  /* Eigener Agent (echt): Zeile mit Name und Zustand; mehrere können gleichzeitig antworten. */
+  function eigenerAgent(a) {
+    const laeuft = !!S.agentLaeuft[a.id];
+    return el('div', {
+      class: 'listen-zeile' + (a.id === S.agentWahl ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'ca:' + a.id },
+      on: { click: function () { S.waehleAgent(a.id); }, keydown: function (ev) { if (ev.key === 'Enter') S.waehleAgent(a.id); } }
+    }, [
+      S.sym('agent', 14),
+      el('span', { class: 'zeile-name', text: a.name }),
+      el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : 'bereit'), text: T(laeuft ? 'ag_denkt' : 'weg_bereit') })
+    ]);
+  }
+
   S.ansichten.agenten = function () {
     const agenten = el('div', { role: 'list' });
     if (S.quelle === 'echt') {
+      (S.eigeneAgenten || []).forEach(function (a) { agenten.appendChild(eigenerAgent(a)); });
+      agenten.appendChild(el('button', {
+        class: 'listen-zeile', type: 'button', role: 'listitem', data: { fid: 'ca:neu' }, style: 'width:100%;padding-left:4px',
+        on: { click: function () { S.neuerAgent(); } }
+      }, [S.sym('agent', 14), el('span', { class: 'zeile-name', text: T('ag_neu') })]));
       S.wege.forEach(function (w) {
         agenten.appendChild(el('div', {
           class: 'listen-zeile' + (w.id === S.wegGewaehlt ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'weg:' + w.id },

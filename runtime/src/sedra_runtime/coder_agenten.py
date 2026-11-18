@@ -1,0 +1,98 @@
+"""Eigene Agenten der App Coder: mehrere Gespräche nebeneinander, jeder mit eigenem Modell (lokal oder Cloud).
+
+Ein Agent ist eine kleine Sitzung auf dem Server (`local_config/coder_agenten.json`, nur lokal, nie im Projekt): Name, Weg, Anbieter,
+Modell, Projekt und der Verlauf der Antworten. Der Rahmen des Coders hat keinen Zugang zum Harness; die Agenten bleiben im Coder und
+antworten nur als Text (siehe coder_agent.py). Hier stehen nur Prüfung und Form, nie Dateitext.
+"""
+from __future__ import annotations
+
+import re
+import secrets
+import threading
+
+from . import coder_agent
+
+AGENTEN_MAX = 12
+NAME_MAX = 40
+VERLAUF_MAX = 40
+ID_RE = re.compile(r'^CA-[0-9A-F]{8}$')
+LOCK = threading.Lock()          # ein Schreibvorgang nach dem anderen; die Antworten selbst laufen parallel
+LEER = {'agenten': []}
+
+
+def neue_id() -> str:
+    return 'CA-' + secrets.token_hex(4).upper()
+
+
+def _text(wert, grenze) -> str:
+    return wert[:grenze] if isinstance(wert, str) else ''
+
+
+def _verlauf(roh) -> list:
+    out = []
+    for h in (roh if isinstance(roh, list) else [])[-VERLAUF_MAX:]:
+        if isinstance(h, dict) and h.get('role') in ('user', 'assistant') and isinstance(h.get('content'), str):
+            out.append({'role': h['role'], 'content': h['content'][:coder_agent.TEXT_MAX]})
+    return out
+
+
+def bereinige(roh) -> dict:
+    """Aus beliebigem Eingang eine gültige Liste machen; Ungültiges fällt weg, nie ein Fehler."""
+    agenten = []
+    for a in (roh.get('agenten') if isinstance(roh, dict) else None) or []:
+        if not isinstance(a, dict) or not ID_RE.match(str(a.get('id') or '')):
+            continue
+        route = a.get('route') if a.get('route') in coder_agent.ROUTEN else 'lokal'
+        provider = _text(a.get('provider'), 40)
+        if not coder_agent.ANBIETER.match(provider):
+            provider = ''
+        agenten.append({'id': a['id'], 'name': _text(a.get('name'), NAME_MAX) or 'Agent', 'route': route, 'provider': provider,
+                        'model': _text(a.get('model'), 120), 'projekt': _text(a.get('projekt'), 60), 'verlauf': _verlauf(a.get('verlauf'))})
+    return {'agenten': agenten[:AGENTEN_MAX]}
+
+
+def pruefe_neu(payload) -> dict:
+    """Eingabe für einen neuen Agenten. Fehler nur als Kennwort."""
+    if not isinstance(payload, dict):
+        raise ValueError('invalid_payload')
+    name = str(payload.get('name') or '').strip()[:NAME_MAX] or 'Agent'
+    route = str(payload.get('route') or 'lokal')
+    if route not in coder_agent.ROUTEN:
+        raise ValueError('invalid_route')
+    provider = str(payload.get('provider') or '')
+    model = str(payload.get('model') or '')
+    if route == 'cloud' and (not coder_agent.ANBIETER.match(provider) or not model or len(model) > 120):
+        raise ValueError('cloud_choice_invalid')
+    projekt = str(payload.get('projekt') or '').strip()
+    if not projekt or len(projekt) > 60 or any(c in projekt for c in '/\\?# '):
+        raise ValueError('invalid_project')
+    return {'name': name, 'route': route, 'provider': provider if route == 'cloud' else '', 'model': model if route == 'cloud' else '', 'projekt': projekt}
+
+
+def anlegen(z: dict, eingabe: dict) -> tuple[dict, dict]:
+    """Einen Agenten anhängen. Gibt (neue Liste, Agent) zurück; zu viele Agenten sind ein Kennwort."""
+    if len(z['agenten']) >= AGENTEN_MAX:
+        raise ValueError('too_many_agents')
+    a = {**eingabe, 'id': neue_id(), 'verlauf': []}
+    return {'agenten': [*z['agenten'], a]}, a
+
+
+def finde(z: dict, aid) -> dict | None:
+    if not isinstance(aid, str) or not ID_RE.match(aid):
+        return None
+    return next((a for a in z['agenten'] if a['id'] == aid), None)
+
+
+def verlauf_anhaengen(z: dict, aid: str, frage: str, antwort: str) -> dict:
+    a = finde(z, aid)
+    if a is None:
+        return z
+    a['verlauf'] = (a['verlauf'] + [{'role': 'user', 'content': frage[:coder_agent.TEXT_MAX]},
+                                     {'role': 'assistant', 'content': antwort[:coder_agent.TEXT_MAX]}])[-VERLAUF_MAX:]
+    return z
+
+
+def sicht(z: dict) -> list:
+    """Was die Oberfläche zeigt: Name, Weg, Modell, Projekt und Verlauf, ohne Schlüssel."""
+    return [{'id': a['id'], 'name': a['name'], 'route': a['route'], 'provider': a['provider'], 'model': a['model'],
+             'projekt': a['projekt'], 'verlauf': a['verlauf']} for a in z['agenten']]

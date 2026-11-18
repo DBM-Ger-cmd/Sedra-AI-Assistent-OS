@@ -22,6 +22,7 @@ import yaml
 from . import factory_lesen
 from . import coder_lesen
 from . import coder_agent
+from . import coder_agenten
 from . import coder_speichern
 from . import coder_verwalten
 from . import coder_zustand
@@ -1297,10 +1298,40 @@ class UIXHub:
         geladen = server.loaded_models() if server is not None else []
         return coder_agent.modelle(cloud_settings.view(self.runtime.project_root, self.runtime.cloud_key_store, os.environ), geladen)
 
+    def _coder_agenten_datei(self):
+        return Path(self.runtime.project_root) / 'local_config' / 'coder_agenten.json'
+
+    def _coder_agenten_laden(self):
+        """Die gemerkten Agenten (coder_agenten.py); fehlt die Datei oder ist sie kaputt, gibt es eben keine."""
+        try: roh = json.loads(self._coder_agenten_datei().read_text(encoding='utf-8'))
+        except (OSError, ValueError): roh = None
+        return coder_agenten.bereinige(roh or {})
+
+    def coder_agenten_lesen(self, payload=None):
+        """Die eigenen Agenten des Coders mit ihrem Verlauf. Nur lesen, keine Schlüssel."""
+        with coder_agenten.LOCK: z = self._coder_agenten_laden()
+        return {'quelle': 'ok', 'agenten': coder_agenten.sicht(z)}
+
+    def coder_agenten_neu(self, payload):
+        """Einen Agenten anlegen: Name, Weg, Modell, Projekt. Der Schalter des Captains für die Cloud gilt beim Fragen, nicht hier."""
+        eingabe = coder_agenten.pruefe_neu(payload)
+        with coder_agenten.LOCK:
+            z, a = coder_agenten.anlegen(self._coder_agenten_laden(), eingabe)
+            atomic_write_json(self._coder_agenten_datei(), z)
+        return {'quelle': 'ok', 'agent': coder_agenten.sicht({'agenten': [a]})[0]}
+
     def coder_agent(self, payload):
         """Eine Frage an ein Modell mit Dateien des Projekts als Kontext (Sperrliste gilt). Nur Text zurück, kein Schreibweg.
         Lokal über den Control Master, Cloud über den Inhaltsschutz (nur wenn der Captain den Anbieter eingeschaltet hat).
+        Mit `agent` (eigener Agent, coder_agenten.py) gelten Weg, Modell und Verlauf des Agenten; die Antwort wird dort gemerkt.
         Ins Audit kommen Weg, Anbieter, Modell, Zahl der Dateien und Ausgang, nie Fragen- oder Dateitext."""
+        ag = None
+        aid = payload.get('agent') if isinstance(payload, dict) else None
+        if aid:
+            with coder_agenten.LOCK: ag = coder_agenten.finde(self._coder_agenten_laden(), aid)
+            if ag is None: raise ValueError('invalid_agent')
+            payload = {**payload, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': ag['projekt'],
+                       'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:]}
         p = coder_agent.pruefe(payload)
         text, belegt, ausgelassen = coder_agent.kontext(p['dateien'], lambda pf: self.coder_datei(p['projekt'], pf))
         messages = coder_agent.nachrichten(p, text)
@@ -1333,6 +1364,10 @@ class UIXHub:
                            **({} if antwort else {'gruende': ['model_answer_empty']})}
         self.runtime.audit.append('CODER_AGENT', component='uix', payload={'route': p['route'], 'anbieter': out.get('anbieter'), 'modell': out.get('modell'),
                                                                           'dateien': len(belegt), 'ausgelassen': len(ausgelassen), 'status': out.get('status'), 'modus': p['modus']})
+        if ag is not None and out.get('status') == 'completed':
+            with coder_agenten.LOCK:
+                z = coder_agenten.verlauf_anhaengen(self._coder_agenten_laden(), aid, p['text'], out.get('antwort') or '')
+                atomic_write_json(self._coder_agenten_datei(), z)
         return out
 
     def modules_view(self, payload=None):
@@ -4593,6 +4628,7 @@ def make_server(hub: UIXHub, port=0):
                 if path == '/api/uix/coder/projekte': out = hub.coder_projekte()
                 elif path == '/api/uix/coder/modelle': out = hub.coder_modelle()
                 elif path == '/api/uix/coder/zustand': out = hub.coder_zustand_lesen()
+                elif path == '/api/uix/coder/agenten': out = hub.coder_agenten_lesen()
                 elif path.startswith(coder_lesen.PRAEFIX_SUCHE + '/'): out = hub.coder_suche(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SUCHE))
                 elif path.startswith(coder_lesen.PRAEFIX_ORIGINAL + '/'): out = hub.coder_original(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_ORIGINAL))
                 elif path.startswith(coder_lesen.PRAEFIX_SPEICHERN + '/'): out = hub.coder_speichern_stand(coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SPEICHERN)[0])
@@ -5007,6 +5043,7 @@ def make_server(hub: UIXHub, port=0):
                     '/api/uix/coder/verwalten': hub.coder_verwalten_antrag,           # App Coder: neuer Ordner, Umbenennen, Löschen nur als Antrag (coder_verwalten.py)
                     '/api/uix/coder/verwalten/anwenden': hub.coder_verwalten_anwenden,
                     '/api/uix/coder/agent': hub.coder_agent,                      # App Coder: Frage an ein Modell mit Dateikontext, nur Text zurück (coder_agent.py)
+                    '/api/uix/coder/agenten': hub.coder_agenten_neu,              # App Coder: eigene Agenten anlegen (coder_agenten.py)
                     '/api/chat/cloud': lambda p: hub._verlauf('cloud', p, hub.chat_cloud(p)),              # Gespräch mit einem Cloud-Modell (Wahl neben Senden); Inhaltsschutz
                     '/api/cloud/key': hub.cloud_key_seite,
                     '/api/cloud/module-model': hub.cloud_module_model_seite,   # welches Modell ein Modul nutzt (KI Labor)                        # Schlüssel verschlüsselt ablegen oder löschen; nie zurückgeben

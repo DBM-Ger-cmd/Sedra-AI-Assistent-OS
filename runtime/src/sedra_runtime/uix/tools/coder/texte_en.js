@@ -92,7 +92,7 @@
 
     weg_lokal: 'Local model ({0})', weg_cloud: 'Cloud: {0} ({1})', weg_bereit: 'ready', weg_laedt: 'Looking for available models …',
     weg_keine: 'No model ready: start the local model or switch on a cloud provider in the settings.',
-    ag_denkt: 'Thinking …', ag_hinweis: 'Note', ag_laeuft: 'A question is still running.', ag_kein_weg: 'No model chosen or ready. The agent can only answer, not save anything.',
+    ag_denkt: 'Thinking …', ag_neu: 'New agent', ag_name_vorgabe: 'Agent {0}', ag_hinweis: 'Note', ag_laeuft: 'A question is still running.', ag_kein_weg: 'No model chosen or ready. The agent can only answer, not save anything.',
     ag_kein_modell: 'No local model loaded.', ag_gesperrt_schutz: 'Stopped by content protection ({0}). Nothing was sent to the cloud.', ag_fehler: 'The model did not answer ({0}).',
     ag_kontext: '{0} file(s) as context', ag_ohne_kontext: 'no file context', ag_ausgelassen: 'Not sent: {0}.',
     ag_grund_gesperrt: 'blocked', ag_grund_binaer: 'not a text file', ag_grund_zu_gross: 'too large', ag_grund_nicht_lesbar: 'not readable', ag_grund_kein_platz: 'no room left',

@@ -22,7 +22,9 @@ tool:
     - GET /api/uix/coder/zustand          # gemerkter Zustand: Projekt, Chat, offene Anträge, Schriftgröße (nie Dateitext)
     - POST /api/uix/coder/zustand         # Zustand merken (feste Felder mit Grenzen, eine lokale Datei)
     - GET /api/uix/coder/modelle          # Agent: welche Wege bereit sind (lokales Modell, Cloud-Anbieter), keine Schlüssel
-    - POST /api/uix/coder/agent           # Agent: Frage mit Dateikontext, nur Text zurück (Sperrliste, Inhaltsschutz, kein Schreibweg)
+    - POST /api/uix/coder/agent           # Agent: Frage mit Dateikontext, nur Text zurück (Sperrliste, Inhaltsschutz, kein Schreibweg); mit agent-Kennung der eigene Agent
+    - GET /api/uix/coder/agenten          # eigene Agenten mit Verlauf (coder_agenten.py), nur lesen
+    - POST /api/uix/coder/agenten         # eigenen Agenten anlegen: Name, Weg, Modell, Projekt
     - POST /api/uix/coder/speichern       # E4: Speichern nur als Antrag an die Freigaben (der Captain stimmt in den Freigaben zu)
     - GET /api/uix/coder/speichern/*      # E4: Stand eines Antrags (wartet, freigegeben, abgelehnt, angewendet)
     - POST /api/uix/coder/verwalten       # Ausbau: neuer Ordner, Umbenennen, Löschen nur als Antrag an die Freigaben

@@ -1,0 +1,49 @@
+"""Eigene Agenten der App Coder (coder_agenten.py): Prüfung, Anlegen, Verlauf, Form beim Lesen."""
+import unittest
+
+from sedra_runtime import coder_agenten as ca
+
+
+class AgentenTest(unittest.TestCase):
+    def test_neu_lokal_und_cloud(self):
+        lokal = ca.pruefe_neu({'name': 'Hermes', 'route': 'lokal', 'projekt': 'demo'})
+        self.assertEqual((lokal['route'], lokal['provider'], lokal['model']), ('lokal', '', ''))
+        cloud = ca.pruefe_neu({'name': 'C', 'route': 'cloud', 'provider': 'nvidia', 'model': 'm1', 'projekt': 'demo'})
+        self.assertEqual(cloud['provider'], 'nvidia')
+
+    def test_ungueltige_eingaben_werden_abgelehnt(self):
+        for bad in ({'route': 'irgendwo', 'projekt': 'demo'},
+                    {'route': 'cloud', 'provider': 'NV/X', 'model': 'm', 'projekt': 'demo'},
+                    {'route': 'lokal', 'projekt': '../x'},
+                    {'route': 'lokal', 'projekt': ''}):
+            with self.assertRaises(ValueError):
+                ca.pruefe_neu(bad)
+
+    def test_anlegen_verlauf_und_sicht(self):
+        z = ca.bereinige({})
+        z, a = ca.anlegen(z, ca.pruefe_neu({'name': 'A', 'route': 'lokal', 'projekt': 'demo'}))
+        self.assertTrue(ca.ID_RE.match(a['id']))
+        z = ca.verlauf_anhaengen(z, a['id'], 'Frage', 'Antwort')
+        self.assertEqual([h['role'] for h in ca.finde(z, a['id'])['verlauf']], ['user', 'assistant'])
+        self.assertEqual(ca.sicht(z)[0]['verlauf'][1]['content'], 'Antwort')
+
+    def test_grenze_und_unbekannte_id(self):
+        z = ca.bereinige({})
+        for _ in range(ca.AGENTEN_MAX):
+            z, _a = ca.anlegen(z, ca.pruefe_neu({'route': 'lokal', 'projekt': 'demo'}))
+        with self.assertRaises(ValueError):
+            ca.anlegen(z, ca.pruefe_neu({'route': 'lokal', 'projekt': 'demo'}))
+        self.assertIsNone(ca.finde(z, 'CA-0000ZZZZ'))
+        self.assertIsNone(ca.finde(z, '../etc'))
+
+    def test_bereinigen_verwirft_muell(self):
+        z = ca.bereinige({'agenten': [{'id': 'nicht-gueltig'}, {'id': 'CA-0000AAAA', 'route': 'weltall', 'provider': 'X Y',
+                                                               'verlauf': [{'role': 'system', 'content': 'x'}, {'role': 'user', 'content': 'ok'}]}]})
+        self.assertEqual(len(z['agenten']), 1)
+        a = z['agenten'][0]
+        self.assertEqual((a['route'], a['provider']), ('lokal', ''))
+        self.assertEqual(a['verlauf'], [{'role': 'user', 'content': 'ok'}])
+
+
+if __name__ == '__main__':
+    unittest.main()
