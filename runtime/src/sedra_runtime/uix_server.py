@@ -23,6 +23,7 @@ from . import factory_lesen
 from . import coder_lesen
 from . import coder_agent
 from . import coder_agenten
+from . import coder_kette
 from . import coder_speichern
 from . import coder_verwalten
 from . import coder_zustand
@@ -130,6 +131,7 @@ def _compact_mission(m):
 # nichts einbetten, keine Worker – sie lädt nur ihre eigenen Dateien. `style-src 'unsafe-inline'` bleibt, weil Werkzeuge `style=` setzen.
 RAHMEN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; "
               "form-action 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; frame-ancestors 'self'")
+_KETTEN_INIT = threading.Lock()          # schützt nur das erstmalige Anlegen des Ketten-Zustands eines Hubs (coder_ketten_neu)
 
 
 class UIXHub:
@@ -1298,6 +1300,9 @@ class UIXHub:
         geladen = server.loaded_models() if server is not None else []
         out = coder_agent.modelle(cloud_settings.view(self.runtime.project_root, self.runtime.cloud_key_store, os.environ), geladen)
         out['rollen'] = self._coder_rollen()
+        try: rezepte = sorted({str(r['model']) for r in self._routing_recipes() if r.get('model') and r.get('enabled', True)})          # lokale Modelle der Rezepte des Captains
+        except Exception: rezepte = []
+        out['lokal']['rezepte'] = rezepte          # auch nicht geladene: ein Agent darf eines davon wählen, es muss beim Fragen geladen sein
         return out
 
     def _coder_rollen(self):
@@ -1383,9 +1388,14 @@ class UIXHub:
             rt = self.runtime
             server = getattr(rt, 'llama_server', None)
             geladen = server.loaded_models() if server is not None else []
+            wunsch = p['model']                                       # ein Agent mit eigenem lokalem Modell: nur dieses antwortet, ein anderes nie stillschweigend
+            passend = [m for m in geladen if coder_agent.modell_gleich(wunsch, m.get('identifier') or m.get('modelKey'))] if wunsch else geladen
             if not geladen:
                 out = {**kopf, 'status': 'no_model', 'modell': None}
+            elif not passend:
+                out = {**kopf, 'status': 'model_not_loaded', 'modell': wunsch, 'gruende': ['model_not_loaded']}
             else:
+                geladen = passend
                 modell = geladen[0].get('identifier') or geladen[0].get('modelKey')
                 with self.lock:
                     mission = rt.brain.create_mission('Coder-Agent: Frage an das lokale Modell', None, 'S1')
@@ -1426,6 +1436,76 @@ class UIXHub:
                 atomic_write_json(self._coder_agenten_datei(), z)
         self.runtime.audit.append('CODER_AGENT_WEITER', component='uix', payload={'status': out.get('status'), 'zurueck': payload.get('zurueck') is not False})
         return {'quelle': 'ok', 'antwort': out}
+
+    # ---- Ketten (coder_kette.py): Agenten arbeiten nacheinander und tauschen Ergebnisse und Rückfragen selbst aus; die Kette läuft im Hintergrund
+    KETTEN_BEHALTEN = 10
+    KETTE_WARTEN_S = 600          # so lange wartet eine Kette auf ein Modell, das der Captain laden muss (nichts wird von selbst geladen)
+    KETTE_TAKT_S = 3
+
+    def _ketten(self):
+        with _KETTEN_INIT:
+            if not hasattr(self, '_coder_ketten_zustand'):
+                self._coder_ketten_zustand = {'lock': threading.Lock(), 'liste': {}}
+        return self._coder_ketten_zustand
+
+    @staticmethod
+    def _kette_sicht(k):
+        return {key: k[key] for key in ('id', 'status', 'schritte', 'namen', 'aufgabe', 'protokoll', 'ergebnis', 'grund', 'urteil', 'runden', 'wartet', 'aktuell')}
+
+    def coder_ketten_lesen(self, payload=None):
+        z = self._ketten()
+        with z['lock']:
+            return {'quelle': 'ok', 'ketten': [self._kette_sicht(k) for k in z['liste'].values()]}
+
+    def coder_ketten_neu(self, payload):
+        """Eine Kette starten (`schritte`: Agenten-Kennungen in der Reihenfolge, `aufgabe`, `runden`) oder mit `id` und `stopp` anhalten.
+        Es läuft höchstens eine Kette zugleich: das lokale Modell antwortet ohnehin nacheinander."""
+        z = self._ketten()
+        if isinstance(payload, dict) and payload.get('stopp') is True:
+            with z['lock']:
+                k = z['liste'].get(str(payload.get('id') or ''))
+                if k is None: raise ValueError('invalid_chain')
+                k['stopp'] = True
+                return {'quelle': 'ok', 'kette': self._kette_sicht(k)}
+        with coder_agenten.LOCK: agenten = self._coder_agenten_laden()['agenten']
+        teilnehmer = {a['id']: {'name': a['name'], 'rolle': a['rolle'], 'vorlage': a['vorlage']} for a in agenten}
+        eingabe = coder_kette.pruefe_start(payload, teilnehmer)
+        with z['lock']:
+            if any(k['status'] == 'laeuft' for k in z['liste'].values()): raise ValueError('chain_running')
+            kid = 'CK-' + secrets.token_hex(4).upper()
+            k = {'id': kid, 'status': 'laeuft', 'stopp': False, 'schritte': eingabe['schritte'], 'namen': [teilnehmer[s]['name'] for s in eingabe['schritte']],
+                 'aufgabe': eingabe['aufgabe'][:300], 'protokoll': [], 'ergebnis': '', 'grund': '', 'urteil': '', 'runden': 0, 'wartet': '', 'aktuell': ''}
+            z['liste'][kid] = k
+            for alt in list(z['liste'])[:-self.KETTEN_BEHALTEN]: z['liste'].pop(alt, None)
+            sicht = self._kette_sicht(k)
+        threading.Thread(target=self._kette_ausfuehren, args=(k, eingabe, {s: teilnehmer[s] for s in eingabe['schritte']}), daemon=True, name='coder-kette').start()
+        return {'quelle': 'ok', 'kette': sicht}
+
+    def _kette_ausfuehren(self, k, eingabe, teilnehmer):
+        lock = self._ketten()['lock']
+
+        def frage(aid, text):
+            modus = 'plan' if teilnehmer[aid]['rolle'] == 'planer' else 'act'
+            ende = time.monotonic() + self.KETTE_WARTEN_S
+            while True:
+                if k['stopp']: return {'status': 'abgebrochen'}
+                out = self.coder_agent({'agent': aid, 'text': text, 'modus': modus, 'dateien': []})
+                if out.get('status') not in ('model_not_loaded', 'no_model'):
+                    with lock: k['wartet'] = ''
+                    return out
+                with lock: k['wartet'] = str(out.get('modell') or '')          # das Modell des Agenten ist nicht geladen: warten, der Captain lädt es
+                if time.monotonic() >= ende: return out
+                time.sleep(self.KETTE_TAKT_S)
+
+        def melde(eintrag):
+            with lock: k['protokoll'].append(eintrag); k['aktuell'] = eintrag['name']
+
+        try:
+            res = coder_kette.lauf(teilnehmer, eingabe['schritte'], eingabe['aufgabe'], frage, melde=melde, abbruch=lambda: k['stopp'], runden_max=eingabe['runden'])
+            with lock: k.update(status=res['status'], ergebnis=res['ergebnis'], grund=res['grund'], urteil=res['urteil'], runden=res['runden'], aktuell='', wartet='')
+        except Exception as exc:
+            with lock: k.update(status='fehler', grund=type(exc).__name__[:40], aktuell='', wartet='')
+        self.runtime.audit.append('CODER_KETTE', component='uix', payload={'schritte': len(eingabe['schritte']), 'status': k['status'], 'runden': k['runden']})
 
     def modules_view(self, payload=None):
         """Was geladen ist, was abgelehnt wurde und warum, welche Shell läuft – die eine Liste, die das Werkzeug zeichnet."""
@@ -4686,6 +4766,7 @@ def make_server(hub: UIXHub, port=0):
                 elif path == '/api/uix/coder/modelle': out = hub.coder_modelle()
                 elif path == '/api/uix/coder/zustand': out = hub.coder_zustand_lesen()
                 elif path == '/api/uix/coder/agenten': out = hub.coder_agenten_lesen()
+                elif path == '/api/uix/coder/ketten': out = hub.coder_ketten_lesen()
                 elif path.startswith(coder_lesen.PRAEFIX_SUCHE + '/'): out = hub.coder_suche(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SUCHE))
                 elif path.startswith(coder_lesen.PRAEFIX_ORIGINAL + '/'): out = hub.coder_original(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_ORIGINAL))
                 elif path.startswith(coder_lesen.PRAEFIX_SPEICHERN + '/'): out = hub.coder_speichern_stand(coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SPEICHERN)[0])
@@ -5101,6 +5182,7 @@ def make_server(hub: UIXHub, port=0):
                     '/api/uix/coder/verwalten/anwenden': hub.coder_verwalten_anwenden,
                     '/api/uix/coder/agent': hub.coder_agent,                      # App Coder: Frage an ein Modell mit Dateikontext, nur Text zurück (coder_agent.py)
                     '/api/uix/coder/agenten': hub.coder_agenten_neu,              # App Coder: eigene Agenten anlegen (coder_agenten.py)
+                    '/api/uix/coder/ketten': hub.coder_ketten_neu,                # App Coder: Kette von Agenten starten oder stoppen (coder_kette.py)
                     '/api/chat/cloud': lambda p: hub._verlauf('cloud', p, hub.chat_cloud(p)),              # Gespräch mit einem Cloud-Modell (Wahl neben Senden); Inhaltsschutz
                     '/api/cloud/key': hub.cloud_key_seite,
                     '/api/cloud/module-model': hub.cloud_module_model_seite,   # welches Modell ein Modul nutzt (KI Labor)                        # Schlüssel verschlüsselt ablegen oder löschen; nie zurückgeben

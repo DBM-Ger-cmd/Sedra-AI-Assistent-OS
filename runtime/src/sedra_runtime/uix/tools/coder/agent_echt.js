@@ -31,7 +31,11 @@
     try {
       const m = await S.ctx.api(API + 'modelle');
       S.lokalesModell = (m.lokal && m.lokal.modell) || '';
-      if (m.lokal && m.lokal.bereit) S.wege.push({ id: 'lokal', name: T('weg_lokal', m.lokal.modell), route: 'lokal' });
+      /* Lokale Modelle: die geladenen zuerst, dazu die Modelle der Rezepte des Captains. Ein nicht geladenes darf gewählt werden; der Agent antwortet erst, wenn es geladen ist. */
+      const geladen = (m.lokal && m.lokal.geladen) || (S.lokalesModell ? [S.lokalesModell] : []);
+      const weitere = ((m.lokal && m.lokal.rezepte) || []).filter(function (r) { return !geladen.some(function (g) { return S.gleichesModell(g, r); }); });
+      geladen.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n), route: 'lokal', model: n, geladen: true }); });
+      weitere.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n) + ' – ' + T('weg_nicht_geladen'), route: 'lokal', model: n, geladen: false }); });
       ((m.cloud && m.cloud.anbieter) || []).forEach(function (a) {
         S.wege.push({ id: 'cloud:' + a.id, name: T('weg_cloud', a.id, a.modell), route: 'cloud', provider: a.id, model: a.modell });
       });
@@ -41,6 +45,15 @@
     if (!S.wege.some(function (w) { return w.id === S.wegGewaehlt; })) S.wegGewaehlt = S.wege.length ? S.wege[0].id : null;
     S.melde('seite');
     S.ladeAgenten();
+    if (S.ladeKetten) S.ladeKetten();
+  };
+
+  /* Der Weg (Modell), auf dem ein Agent läuft: lokal nach seinem Modellnamen (leer = das erste geladene), Cloud nach dem Anbieter. */
+  S.wegVon = function (agent) {
+    if (!agent) return null;
+    if (agent.route === 'cloud') return S.wege.filter(function (w) { return w.provider === agent.provider; })[0] || null;
+    const lokal = S.wege.filter(function (w) { return w.route === 'lokal'; });
+    return (agent.model ? lokal.filter(function (w) { return S.gleichesModell(w.model, agent.model); })[0] : lokal.filter(function (w) { return w.geladen; })[0]) || null;
   };
 
   S.waehleWeg = function (id) { S.wegGewaehlt = id; S.melde('seite'); };
@@ -109,6 +122,7 @@
 
   function grundText(res) {
     if (res.status === 'no_model') return T('ag_kein_modell');
+    if (res.status === 'model_not_loaded') return T('ag_modell_nicht_geladen', res.modell || '?');
     if (res.status === 'blocked') return T('ag_gesperrt_schutz', (res.gruende || []).join(', '));
     return T('ag_fehler', (res.gruende || [res.status || '?']).join(', '));
   }

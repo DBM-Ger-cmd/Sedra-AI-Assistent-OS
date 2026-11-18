@@ -37,13 +37,15 @@
   /* Eigener Agent (echt): Zeile mit Name und Zustand; mehrere können gleichzeitig antworten. */
   function eigenerAgent(a) {
     const laeuft = !!S.agentLaeuft[a.id];
+    const weg = S.wegVon(a);
+    const bereit = !weg || weg.route !== 'lokal' || weg.geladen;          /* ein lokaler Agent antwortet nur, wenn sein Modell geladen ist */
     return el('div', {
       class: 'listen-zeile' + (a.id === S.agentWahl ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'ca:' + a.id },
       on: { click: function () { S.waehleAgent(a.id); }, keydown: function (ev) { if (ev.key === 'Enter') S.waehleAgent(a.id); } }
     }, [
       S.sym('agent', 14),
       el('span', { class: 'zeile-name', text: a.name }),
-      el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : 'bereit'), text: T(laeuft ? 'ag_denkt' : 'weg_bereit') })
+      el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : (bereit ? 'bereit' : 'wartet')), text: T(laeuft ? 'ag_denkt' : (bereit ? 'weg_bereit' : 'weg_nicht_geladen')) })
     ]);
   }
 
@@ -72,7 +74,8 @@
     function pruefeUnabhaengig() {
       const v = (S.vorlagen || []).filter(function (x) { return x.id === vorlage.value; })[0];
       const gleich = v && (v.unabhaengig_von || []).length && (S.eigeneAgenten || []).some(function (a) {
-        return (v.unabhaengig_von.indexOf(a.vorlage) >= 0) && (a.route === 'lokal' ? 'lokal' : 'cloud:' + a.provider) === modell.value;
+        const weg = S.wegVon(a);
+        return (v.unabhaengig_von.indexOf(a.vorlage) >= 0) && !!weg && weg.id === modell.value;
       });
       warnung.textContent = gleich ? T('ag_unabhaengig') : '';
     }
@@ -81,9 +84,10 @@
       const v = (S.vorlagen || []).filter(function (x) { return x.id === vorlage.value; })[0];
       vorlageInfo.textContent = v ? v.beschreibung : '';
       const emp = v && v.empfohlen && v.empfohlen.modell;           /* das Modell, das die Vorlage empfiehlt (aus dem Rezept des Captains) */
-      const gleich = !!emp && S.gleichesModell(emp, S.lokalesModell);
+      const passend = emp ? S.wege.filter(function (w) { return w.route === 'lokal' && S.gleichesModell(w.model, emp); })[0] : null;          /* der lokale Weg mit diesem Modell */
+      const gleich = !!passend && passend.geladen;
       empfehlung.textContent = emp ? T('ag_empfohlen', emp) + ' · ' + (gleich ? T('ag_geladen_ja') : T('ag_geladen_nein', S.lokalesModell || '–')) : '';
-      if (gleich && S.wege.some(function (w) { return w.id === 'lokal'; })) modell.value = 'lokal';
+      if (passend) modell.value = passend.id;                        /* auch ein noch nicht geladenes Modell wird vorgewählt: der Agent wartet darauf */
       if (v && v.vorgabe && v.vorgabe.rolle) { rolle[1].value = v.vorgabe.rolle; temp[1].value = String(v.vorgabe.temperatur); laenge[1].value = String(v.vorgabe.max_token); }
       pruefeUnabhaengig();
     });
@@ -114,7 +118,7 @@
         agenten.appendChild(el('div', {
           class: 'listen-zeile' + (w.id === S.wegGewaehlt ? ' gewaehlt' : ''), role: 'listitem', tabindex: '0', data: { fid: 'weg:' + w.id },
           on: { click: function () { S.waehleWeg(w.id); }, keydown: function (ev) { if (ev.key === 'Enter') S.waehleWeg(w.id); } }
-        }, [S.sym('agent', 14), el('span', { class: 'zeile-name', text: w.name }), el('span', { class: 'zustand aktiv', text: T('weg_bereit') })]));
+        }, [S.sym('agent', 14), el('span', { class: 'zeile-name', text: w.name }), el('span', { class: 'zustand ' + (w.route === 'lokal' && !w.geladen ? 'wartet' : 'aktiv'), text: T(w.route === 'lokal' && !w.geladen ? 'weg_nicht_geladen' : 'weg_bereit') })]));
       });
       if (!S.wege.length) agenten.appendChild(el('div', { class: 'leer', text: T(S.wegeGeladen ? 'weg_keine' : 'weg_laedt') }));
       if (S.quelle !== 'echt') agenten.appendChild(el('div', { class: 'leer', text: T('ag_ohne_projekt') }));
@@ -175,6 +179,7 @@
       el('div', { class: 'agent-kopf' }, [S.sym('agent', 44), el('span', { text: T('ag_frage') }),
         S.z.beispiel ? el('span', { class: 'beispiel-marke', text: T('beispiel') }) : null]),
       S.abschnitt('abs:agenten', T('ag_liste'), agenten, el('span', { class: 'zahl', text: String(S.quelle === 'echt' || !S.z.beispiel ? (S.eigeneAgenten || []).length : S.AGENTEN.length) })),
+      S.quelle === 'echt' || !S.z.beispiel ? S.abschnitt('abs:kette', T('ke_titel'), S.ketteAnsicht()) : null,
       S.abschnitt('abs:letzte', T('ag_letzte'), letzte)
     ]);
     return { titel: T('an_agenten'), inhalt: inhalt, fuss: fuss };

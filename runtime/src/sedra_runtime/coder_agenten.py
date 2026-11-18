@@ -110,7 +110,9 @@ def pruefe_neu(payload) -> dict:
     projekt = str(payload.get('projekt') or '').strip()
     if len(projekt) > 60 or any(c in projekt for c in '/\\?# '):          # leer = Agent ohne Projekt (kein Dateikontext)
         raise ValueError('invalid_project')
-    return {'name': name, 'route': route, 'provider': provider if route == 'cloud' else '', 'model': model if route == 'cloud' else '', 'projekt': projekt,
+    if len(model) > 120:
+        raise ValueError('invalid_model')
+    return {'name': name, 'route': route, 'provider': provider if route == 'cloud' else '', 'model': model, 'projekt': projekt,          # lokal: das gewünschte lokale Modell (leer = das geladene)
             **coder_agent.optionen(payload)}
 
 

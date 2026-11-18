@@ -87,7 +87,7 @@
     const k = el('div', { class: 'seite-inhalt' });
     const echter = (S.quelle === 'echt' || !S.z.beispiel) ? (S.eigeneAgenten || []).filter(function (x) { return x.id === S.agentWahl; })[0] : null;
     if (echter) {                                           /* Produktivmodus: der gewählte eigene Agent */
-      const weg = S.wege.filter(function (w) { return echter.route === 'lokal' ? w.id === 'lokal' : w.provider === echter.provider; })[0];
+      const weg = S.wegVon(echter);
       const laeuft = !!S.agentLaeuft[echter.id];
       k.appendChild(el('div', { class: 'agent-kopf' }, [S.sym('agent', 36), el('span', { text: echter.name }),
         el('span', { class: 'zustand ' + (laeuft ? 'aktiv' : 'bereit'), text: T(laeuft ? 'ag_denkt' : 'weg_bereit') })]));

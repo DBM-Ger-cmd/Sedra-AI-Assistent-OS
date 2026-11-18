@@ -4,6 +4,7 @@ import http.client
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -75,7 +76,7 @@ class Rein(unittest.TestCase):
             {"id": "aus", "enabled": False, "status": "aus", "default_model": "m3"}]}
         out = ca.modelle(view, [{"identifier": "qwen"}])
         self.assertEqual(out["cloud"]["anbieter"], [{"id": "nvidia", "modell": "m1"}])
-        self.assertEqual(out["lokal"], {"bereit": True, "modell": "qwen"})
+        self.assertEqual(out["lokal"], {"bereit": True, "modell": "qwen", "geladen": ["qwen"]})
         self.assertNotIn("gespeichert", json.dumps(out))
         self.assertEqual(ca.modelle({"enabled": False, "providers": view["providers"]}, [])["cloud"], {"an": False, "anbieter": []})
         self.assertFalse(ca.modelle(view, [])["lokal"]["bereit"])
@@ -221,6 +222,97 @@ class Hub(unittest.TestCase):
         self.assertIn("Antwort von B", frage)
         self.assertTrue(frage.endswith("Wie weiter?"))
         self.assertEqual({x["id"]: x["post"] for x in self.hub.coder_agenten_lesen()["agenten"]}[a["id"]], 0)
+
+    def kette_warten(self, kid, bis=("fertig", "fehler", "abgebrochen", "nicht_uebernommen"), sek=10):
+        ende = time.monotonic() + sek
+        while time.monotonic() < ende:
+            k = {x["id"]: x for x in self.hub.coder_ketten_lesen()["ketten"]}[kid]
+            if k["status"] in bis:
+                return k
+            time.sleep(0.02)
+        self.fail("Kette endet nicht: " + json.dumps(k, ensure_ascii=False)[:400])
+
+    def test_kette_planer_coder_pruefer_end_zu_ende(self):
+        class Folge:
+            def __init__(self, antworten):
+                self.rest, self.gesehen = list(antworten), []
+
+            def execute(self, mission, request):
+                self.gesehen.append(request)
+                return {"status": "completed", "model_result": {"content": self.rest.pop(0)}}
+
+        class Server:
+            def loaded_models(self):
+                return [{"identifier": "test-modell"}]
+        self.rt.llama_server = Server()
+        self.rt.control = ctl = Folge(["Plan: eine Funktion", "def f(): pass", "Gut. URTEIL: ÜBERNEHMEN"])
+        p = self.agent(name="Planer", rolle="planer")
+        c = self.agent(name="Coder", rolle="coder")
+        r = self.agent(name="Prüfer", rolle="pruefer", vorlage="pruefer")
+        start = self.hub.coder_ketten_neu({"schritte": [p["id"], c["id"], r["id"]], "aufgabe": "Baue f"})["kette"]
+        k = self.kette_warten(start["id"])
+        self.assertEqual((k["status"], k["urteil"], k["runden"], k["namen"]), ("fertig", "uebernehmen", 0, ["Planer", "Coder", "Prüfer"]))
+        self.assertEqual([e["name"] for e in k["protokoll"]], ["Planer", "Coder", "Prüfer"])
+        self.assertEqual(k["ergebnis"], "Gut. URTEIL: ÜBERNEHMEN")
+        text = json.dumps(ctl.gesehen[1]["messages"], ensure_ascii=False)
+        self.assertIn("Nachricht von Agent „Planer“", text)
+        self.assertIn("Plan: eine Funktion", text)
+        agenten = {x["id"]: x for x in self.hub.coder_agenten_lesen()["agenten"]}
+        self.assertTrue(all(len(agenten[a["id"]]["verlauf"]) == 2 for a in (p, c, r)), "jeder Agent hat die Frage und seine Antwort im Verlauf")
+        log = Path(self.rt.audit.path).read_text(encoding="utf-8")
+        self.assertEqual(len([z for z in log.splitlines() if "CODER_KETTE" in z]), 1)
+        self.assertNotIn("Baue f", log)
+
+    def test_agent_mit_eigenem_lokalen_modell_nur_wenn_geladen(self):
+        self.modell_da("Antwort")
+        a = self.agent(model="anderes-modell")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertEqual((out["status"], out["modell"]), ("model_not_loaded", "anderes-modell"))
+        b = self.agent(model="TEST-Modell")            # Groß/klein zählt nicht
+        self.assertEqual(self.hub.coder_agent({"agent": b["id"], "text": "hi", "dateien": []})["status"], "completed")
+        self.assertEqual(self.hub.coder_modelle()["lokal"]["geladen"], ["test-modell"])
+
+    def test_kette_wartet_auf_modell_und_endet_mit_grund(self):
+        self.modell_da()
+        self.hub.KETTE_WARTEN_S, self.hub.KETTE_TAKT_S = 0.3, 0.05
+        a = self.agent(name="A", model="nicht-da")
+        kid = self.hub.coder_ketten_neu({"schritte": [a["id"]], "aufgabe": "x"})["kette"]["id"]
+        gesehen = set()
+        ende = time.monotonic() + 5
+        while time.monotonic() < ende:
+            k = {x["id"]: x for x in self.hub.coder_ketten_lesen()["ketten"]}[kid]
+            gesehen.add(k["wartet"])
+            if k["status"] != "laeuft":
+                break
+            time.sleep(0.02)
+        self.assertIn("nicht-da", gesehen, "die Oberfläche kann zeigen, auf welches Modell gewartet wird")
+        self.assertEqual((k["status"], k["grund"]), ("fehler", "model_not_loaded"))
+
+    def test_kette_eine_zugleich_und_stopp(self):
+        freigabe = threading.Event()
+
+        class Haengt:
+            def execute(self, mission, request):
+                freigabe.wait(5)
+                return {"status": "completed", "model_result": {"content": "ok"}}
+
+        class Server:
+            def loaded_models(self):
+                return [{"identifier": "test-modell"}]
+        self.rt.llama_server, self.rt.control = Server(), Haengt()
+        self.addCleanup(freigabe.set)
+        a, b = self.agent(name="A"), self.agent(name="B")
+        kid = self.hub.coder_ketten_neu({"schritte": [a["id"], b["id"]], "aufgabe": "x"})["kette"]["id"]
+        with self.assertRaises(ValueError):
+            self.hub.coder_ketten_neu({"schritte": [a["id"]], "aufgabe": "y"})
+        self.hub.coder_ketten_neu({"id": kid, "stopp": True})
+        freigabe.set()
+        k = self.kette_warten(kid)
+        self.assertEqual(k["status"], "abgebrochen")
+        with self.assertRaises(ValueError):
+            self.hub.coder_ketten_neu({"id": "CK-00000000", "stopp": True})
+        with self.assertRaises(ValueError):
+            self.hub.coder_ketten_neu({"schritte": ["CA-00000000"], "aufgabe": "x"})
 
     def test_austausch_fehler_und_ohne_rueckgabe(self):
         self.modell_da()

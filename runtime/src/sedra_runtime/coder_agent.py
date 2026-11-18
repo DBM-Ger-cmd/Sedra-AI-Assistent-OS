@@ -58,6 +58,14 @@ TEMPERATUR = (0.0, 1.0)
 TOKEN = (200, 3000)
 
 
+def modell_gleich(a, b) -> bool:
+    """Sind zwei Modellnamen dasselbe Modell? Groß/klein und ein Ordnerteil davor (google/…) zählen nicht; ein Name darf im anderen stecken."""
+    def n(x):
+        return str(x or '').lower().split('/')[-1].strip()
+    x, y = n(a), n(b)
+    return bool(x) and bool(y) and (x == y or x in y or y in x)
+
+
 def optionen(payload) -> dict:
     """Die Optionen eines Agenten (Rolle, Anweisung, Temperatur, Antwortlänge) mit Standardwerten; ungültige Werte sind ein Kennwort."""
     rolle = str(payload.get('rolle') or 'allgemein')
@@ -174,4 +182,4 @@ def modelle(cfg_view, geladen) -> dict:
         for pr in cfg_view.get('providers', []):
             if pr.get('enabled') and pr.get('status') == 'bereit' and pr.get('default_model'):
                 cloud.append({'id': pr['id'], 'modell': str(pr['default_model'])})
-    return {'lokal': {'bereit': bool(lokal), 'modell': lokal[0] if lokal else None}, 'cloud': {'an': bool(cfg_view.get('enabled')), 'anbieter': cloud}}
+    return {'lokal': {'bereit': bool(lokal), 'modell': lokal[0] if lokal else None, 'geladen': lokal}, 'cloud': {'an': bool(cfg_view.get('enabled')), 'anbieter': cloud}}
