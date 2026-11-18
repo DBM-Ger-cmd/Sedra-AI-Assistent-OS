@@ -33,6 +33,7 @@ ARTEN = {
     'request:cloud_url': H,                                                              # Daten nach außen
     'request:gateway': SONDER,                                                           # H außer LOCAL_ONLY
     'request:orchestra': H, 'request:standing': H, 'request:harness_projekt': H,         # Rechte für später
+    'request:coder_verwalten': H,                                                       # App Coder: Ordner anlegen, umbenennen, löschen (nur als Antrag)
     'request:wissen_quelle': H, 'request:wissen_vorschlag': H,                           # Text wird Wissen für Agenten (E2b)
     # weitere Arten
     'startbericht': N,                           # G6: der Start-Bericht, einziger Weg zur_kenntnis – macht nichts gesehen
