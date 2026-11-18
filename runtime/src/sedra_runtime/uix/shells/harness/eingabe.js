@@ -6,6 +6,7 @@
 (function(){
   const root = typeof window !== 'undefined' ? window : globalThis;
   const d = ()=>root.sedraDom;
+  const EINKLAPP_SCHLUESSEL = 'sedra.harness.eingabe.zu';
   const BEFEHLE = [['/neu', 'neue Sitzung'], ['/stopp', 'laufende Antwort abbrechen'], ['/titel Name', 'Sitzung umbenennen'], ['/slot 0|1|2|auto', 'Platz im Modellserver (Pool: Manager 0, Angestellte 1 und 2)'], ['/seite', 'Seitenleiste ein/aus'], ['/start', 'Start-Menü (Apps, Oberflächen)'], ['/einstellungen', 'Einstellungen'], ['/export', 'Sitzung als Markdown speichern']];
 
   function mount(S){
@@ -60,8 +61,15 @@
     vorgemerkt.append(d().el('span', null, 'Vorgemerkt – geht raus, sobald die Antwort fertig ist. Du kannst den Text noch ändern.'), zurueck);
     zurueck.onclick = ()=>{ vormerken(S, false); feld.focus(); };
     vormerk.onclick = ()=>absenden(S);
-    box.append(kein, vorschlag, optionen.el, zeile, vorgemerkt, projektZeile, vorlageHinweis);
-    S._eingabe = {box, feld, senden, vormerk, vorgemerkt, modell, kontext, projekt, vorlage, vorlageHinweis, projektZeile, kein, vorschlag, schild, schildBasis: schild.textContent};
+    // Einklappen (Captain): der Knopf oben am Eingabebereich klappt Feld, Leisten und Hinweise zu einer schmalen Zeile zusammen. Der Zustand bleibt je Gerät erhalten.
+    const zuKnopf = d().el('button', 'hs-eingabe-knopf', '▾ Eingabe einklappen'); zuKnopf.type = 'button';
+    zuKnopf.setAttribute('aria-expanded', 'true'); zuKnopf.title = 'Eingabebereich ein- und ausklappen';
+    box.append(zuKnopf, kein, vorschlag, optionen.el, zeile, vorgemerkt, projektZeile, vorlageHinweis);
+    S._eingabe = {box, feld, senden, vormerk, vorgemerkt, modell, kontext, projekt, vorlage, vorlageHinweis, projektZeile, kein, vorschlag, schild, schildBasis: schild.textContent, zuKnopf};
+    zuKnopf.onclick = ()=>eingabeZu(S, !box.classList.contains('hs-eingabe-zu'));
+    let gemerkt = false;
+    try{ gemerkt = localStorage.getItem(EINKLAPP_SCHLUESSEL) === '1'; }catch(_e){}
+    if(gemerkt) eingabeZu(S, true);
     S._eingabe.ordner = root.sedraHarness.projekt ? root.sedraHarness.projekt.knoepfe(S, projektZeile, projekt) : null;    // P0 M3: Ordner öffnen, Vorgabe merken
     vorlage.addEventListener('change', ()=>root.sedraHarness.vorlagenhinweis.zeigen(S));
     projekt.addEventListener('change', ()=>{ if(S._eingabe.ordner) S._eingabe.ordner.zeigen(); const a = S.aktive(); if(a && a.zeigeLeer && a.leer()) a.zeigeLeer(); });
@@ -223,6 +231,16 @@
 
   function fokus(S){ const e = S._eingabe; if(e) setTimeout(()=>e.feld.focus(), 0); }
 
+  // Einklappen: nur die Kopfzeile bleibt sichtbar (CSS: .hs-eingabe-zu). zu = true klappt zu, false klappt auf.
+  function eingabeZu(S, zu){
+    const e = S._eingabe; if(!e) return;
+    e.box.classList.toggle('hs-eingabe-zu', !!zu);
+    e.zuKnopf.textContent = zu ? '▴ Eingabe anzeigen' : '▾ Eingabe einklappen';
+    e.zuKnopf.setAttribute('aria-expanded', String(!zu));
+    try{ localStorage.setItem(EINKLAPP_SCHLUESSEL, zu ? '1' : '0'); }catch(_e){}
+    if(!zu) fokus(S);
+  }
+
   function modellZeigen(S){
     const e = S._eingabe; if(!e) return;
     const a=S.aktive(),wahl=a && a.modellWahl;
@@ -252,5 +270,5 @@
   }
 
   root.sedraHarness = root.sedraHarness || {};
-  root.sedraHarness.eingabe = {mount, zustand, absenden, vormerken, fuer, fokus, modellZeigen, modellMenue, projektwahl, schildZeigen, kontextZeigen, vorlagenwahl, BEFEHLE};
+  root.sedraHarness.eingabe = {mount, zustand, absenden, vormerken, fuer, fokus, modellZeigen, modellMenue, projektwahl, schildZeigen, kontextZeigen, vorlagenwahl, eingabeZu, BEFEHLE};
 })();

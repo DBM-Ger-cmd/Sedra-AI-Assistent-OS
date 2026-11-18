@@ -48,6 +48,34 @@
   color: var(--muted);
 }
 
+/* Einklappen: Knopf oben am Eingabebereich; zugeklappt bleibt nur dieser Knopf sichtbar */
+.hs-eingabe-knopf {
+  align-self: flex-end;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--size-small);
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: var(--radius-2);
+}
+
+.hs-eingabe-knopf:hover,
+.hs-eingabe-knopf:focus-visible {
+  color: var(--text);
+}
+
+.hs-eingabe.hs-eingabe-zu {
+  gap: 0;
+  padding-top: var(--gap-1);
+  padding-bottom: var(--gap-1);
+}
+
+.hs-eingabe.hs-eingabe-zu > :not(.hs-eingabe-knopf) {
+  display: none !important;
+}
+
 /* Leiste unter dem Feld */
 .hs-eingabe-leiste {
   display: flex;
