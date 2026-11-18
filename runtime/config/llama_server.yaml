@@ -24,7 +24,7 @@ llama_server:
   canary:
     enabled: true
     gguf: '<modelle>\unsloth\Qwen3.5-9B-MTP-GGUF\Qwen3.5-9B-Q6_K.gguf'      # <modelle>: runtime/config/local_paths.yaml (not in git); unset = no canary. 2026-10-12: the file without MTP head is gone; same model with head (canary runs without MTP)
-    engine_build: b11160
+    engine_build: b12359          # 2026-11-18: the canary runs on the engine that serves now (was b11160)
     port: 8093
     context: 32768
     timeout_s: 300
