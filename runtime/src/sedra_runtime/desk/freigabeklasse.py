@@ -163,6 +163,8 @@ ROUTEN_SERVER = {
     '/api/uix/scaffold': ('handlung', N, 'eigenes Modul aus der Vorlage anlegen (kein fremder Code)'),
     '/api/uix/vorgabe': ('liest', None, 'schlägt eine Vorgabe vor, legt nichts an'),
     '/api/guard/probe': ('liest', None, ''),
+    '/api/guard/datenschutz': ('handlung', H, 'Modus Datenschutz EU an/aus: nur der Captain (Schalter, Audit); Captain-Freigabe 18.11.2026'),
+    '/api/guard/vorpruefung': ('handlung', N, 'beratend, blockt nie, liefert nie den Text zurueck, speichert nichts (Captain-Freigabe 18.11.2026)'),
     '/api/gateway/vorgang': ('liest', None, ''),
     '/api/gateway/neu': ('handlung', N, 'Vorgang anlegen'),
     '/api/gateway/vorgaben': ('liest', None, ''),
