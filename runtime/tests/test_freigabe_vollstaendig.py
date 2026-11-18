@@ -65,7 +65,8 @@ class ApproveStellen(unittest.TestCase):
         """G9: jede Stelle, die aus der Seite erteilt, liegt hinter der Tür; keine ist mehr „OFFEN“."""
         self.assertEqual(sorted(k for k, e in fk.APPROVE_STELLEN.items() if e['tuer']),
                          ['desk/gated.py:decide:rt.guard.approve', 'harness/freigabe.py:beantworten:guard.approve',
-                          'uix_server.py:approve_gate:self.runtime.guard.approve'])
+                          'uix_server.py:approve_gate:self.runtime.guard.approve',
+                          'workflows/desk.py:_freigeben:rt.guard.approve'])
         self.assertEqual([k for k, e in fk.APPROVE_STELLEN.items() if 'OFFEN' in e['grund']], [])
         for k, e in fk.APPROVE_STELLEN.items():
             if 'seite' in e['kanal']:

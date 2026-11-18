@@ -211,6 +211,12 @@ def _dashboard_read(hub, mid, args):
     return {'filename': FILENAME, 'html': raw.decode('utf-8')}
 
 
+def _auto_lauf(hub, mid):
+    """Nach der Erteilung über die Tür: das Gate dieses Laufs freigeben und ihn starten."""
+    _freigeben(hub, mid)
+    hub.run_mission({'mission_id': mid, 'max_steps': 4})
+
+
 def _freigeben(hub, mid):
     """Gibt das offene Gate der Mission frei, wie der Posteingang es tut (guard.approve, Token an der Mission)."""
     rt = hub.runtime
@@ -265,9 +271,10 @@ def _start(hub, oid, args):
         # This only reaches the mandatory gate. Nothing is approved here.
         rt.brain.run(mid, max_steps=2)
         if args.get('auto_freigabe') and check['profile'] == lokal.PROFILE:
-            # Knopf „Workflow mit KI testen“: der Klick des Captains ist die Freigabe dieses einen Laufs (genau sein Gate, gebunden an Workflow, Eingaben und Modellquelle)
-            _freigeben(hub, mid)
-            hub.run_mission({'mission_id': mid, 'max_steps': 4})
+            # Knopf „Workflow mit KI testen“ (hinter der Tür, 18.11.2026): der Klick erzeugt einen Antrag im Posteingang; erst die Erteilung gibt das
+            # Gate dieses einen Laufs frei und startet ihn (gebunden an die Mission).
+            hub.freigabe_tuer('route:workflow_auto', 'route:workflow_auto', 'einmal', {'mission_id': mid},
+                              lambda: _auto_lauf(hub, mid), titel='Workflow mit KI testen: Lauf freigeben')
         if check['profile'] == lokal.PROFILE:                               # Reiter Live: der Lauf wartet auf die Freigabe des Captains
             try:
                 from . import live as live_modul

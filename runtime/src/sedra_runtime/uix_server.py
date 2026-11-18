@@ -332,6 +332,24 @@ class UIXHub:
         """Eine Route ohne eigenes Gate hinter der Tür (N6): gebunden an genau diese Nutzlast."""
         return self.freigabe_tuer(art, art, 'einmal', {'nutzlast': freigabeklasse.nutzlast_hash(payload)}, ausfuehren, titel=titel)
 
+    def coder_agenten_seite(self, payload):
+        return self.route_tuer('route:coder_agenten', payload, lambda: self.coder_agenten_neu(payload), 'App Coder: eigenen Agenten anlegen')
+
+    def coder_ketten_seite(self, payload):
+        return self.route_tuer('route:coder_ketten', payload, lambda: self.coder_ketten_neu(payload), 'App Coder: Agentenkette starten oder stoppen')
+
+    def coder_agent_seite(self, payload):
+        return self.route_tuer('route:coder_agent', payload, lambda: self.coder_agent(payload), 'App Coder: Frage an ein Modell (Cloud möglich)')
+
+    def coder_speichern_anwenden_seite(self, payload):
+        return self.route_tuer('route:coder_speichern_anwenden', payload, lambda: self.coder_speichern_anwenden(payload), 'App Coder: freigegebene Änderung schreiben')
+
+    def coder_verwalten_anwenden_seite(self, payload):
+        return self.route_tuer('route:coder_verwalten_anwenden', payload, lambda: self.coder_verwalten_anwenden(payload), 'App Coder: freigegebene Ordner-Änderung ausführen')
+
+    def guard_datenschutz_seite(self, payload):
+        return self.route_tuer('route:guard_datenschutz', payload, lambda: self.guard_datenschutz(payload), 'Modus Datenschutz EU an/aus')
+
     def cloud_save_seite(self, payload):
         return self.route_tuer('route:cloud_save', payload, lambda: self.cloud_save(payload), 'Cloud-Einstellungen speichern')
 
@@ -1368,7 +1386,7 @@ class UIXHub:
             if vorspann: payload = {**payload, 'text': vorspann + frage_roh}
             payload = {**payload, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': ag['projekt'],
                        'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:], 'rolle': ag['rolle'], 'anweisung': ag['anweisung'],
-                       'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage']}
+                       'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage'], 'zeitlimit': ag['zeitlimit']}
         p = coder_agent.pruefe(payload)
         if p['vorlage']:                                     # SEDRA-Rolle: der Systemtext der Harness-Vorlage (nur Text, ohne ihre Werkzeuge)
             from .harness import vorlagen as harness_vorlagen
@@ -1381,10 +1399,18 @@ class UIXHub:
         if p['route'] == 'cloud':
             from . import labor
             cfg, pid = self._labor_provider({'provider': p['provider']})
-            res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, self.runtime.cloud_key_store, audit=self.runtime.audit, max_tokens=p['max_token'])
+            eintrag = (cfg.get('providers') or {}).get(pid)
+            if isinstance(eintrag, dict):          # eine lange Antwort (viele Token) braucht mehr als die 60 s Standard; nur für diesen Aufruf, die Einstellung des Captains bleibt
+                automatisch = max(int(eintrag.get('timeout_s', 60)), 60 + p['max_token'] // 15)
+                eintrag['timeout_s'] = p['zeitlimit'] or automatisch          # der Agent legt es fest (auch niedriger); 0 = automatisch
+            try:
+                res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, self.runtime.cloud_key_store, audit=self.runtime.audit, max_tokens=p['max_token'])
+            except ValueError: raise
+            except Exception as exc:          # ein Fehler des Anbieters (Zeitlimit, 5xx, Netz) ist eine Antwort mit Grund, kein Absturz: Kette und Manager können damit umgehen
+                res = {'status': 'failed', 'reasons': [str(exc)[:80] or type(exc).__name__], 'model': p['model']}
             out = {**kopf, 'status': res.get('status'), 'modell': res.get('model') or p['model'], 'anbieter': pid}
             if res.get('status') == 'completed': out['antwort'] = res.get('reply') or ''
-            else: out['gruende'] = [str(x)[:60] for x in (res.get('reasons') or [])]
+            else: out['gruende'] = [str(x)[:80] for x in (res.get('reasons') or [])]
         else:
             rt = self.runtime
             server = getattr(rt, 'llama_server', None)
@@ -1442,6 +1468,7 @@ class UIXHub:
     KETTEN_BEHALTEN = 10
     KETTE_WARTEN_S = 600          # so lange wartet eine Kette auf ein Modell, das der Captain laden muss (nichts wird von selbst geladen)
     KETTE_TAKT_S = 3
+    KETTE_WIEDERHOLEN = 2          # so oft wird eine Frage nach einem vorübergehenden Cloud-Fehler wiederholt
 
     def _ketten(self):
         with _KETTEN_INIT:
@@ -1508,11 +1535,16 @@ class UIXHub:
         lock = self._ketten()['lock']
 
         def frage(aid, text):
-            modus = 'plan' if teilnehmer[aid]['rolle'] == 'planer' else 'act'
+            modus = 'plan' if teilnehmer[aid]['rolle'] in ('planer', 'manager') else 'act'
             ende = time.monotonic() + self.KETTE_WARTEN_S
+            versuche = 0
             while True:
                 if k['stopp']: return {'status': 'abgebrochen'}
                 out = self.coder_agent({'agent': aid, 'text': text, 'modus': modus, 'dateien': []})
+                if out.get('status') == 'failed' and versuche < self.KETTE_WIEDERHOLEN and any(str(g).startswith(('cloud_api_error', 'cloud_api_http_429', 'cloud_api_http_5')) for g in out.get('gruende') or []):
+                    versuche += 1                          # ein vorübergehender Fehler des Cloud-Anbieters (Zeitlimit, Überlast): noch einmal
+                    time.sleep(self.KETTE_TAKT_S)
+                    continue
                 if out.get('status') not in ('model_not_loaded', 'no_model'):
                     with lock: k['wartet'] = ''
                     return out
@@ -1530,10 +1562,29 @@ class UIXHub:
                     k['plan'] = {'namen': daten['plan']['namen'], 'begruendung': daten['plan']['begruendung']}
                     k['schritte'], k['namen'] = daten['plan']['schritte'], daten['plan']['namen']
 
+        def einstellen(neue):
+            """Der Manager stellt Mitarbeiter ein: neue Agenten auf seinem Modell (Weg, Anbieter, Projekt), mit der Rolle und der Anweisung aus seinem Plan.
+            Alles oder nichts: ein Fehler (zum Beispiel zu viele Agenten) legt keinen an."""
+            with coder_agenten.LOCK:
+                z = self._coder_agenten_laden()
+                basis = coder_agenten.finde(z, eingabe['manager'])
+                if basis is None: raise ValueError('invalid_manager')
+                angelegt = {}
+                for n in neue:
+                    eing = coder_agenten.pruefe_neu({'name': n['name'], 'route': basis['route'], 'provider': basis['provider'], 'model': basis['model'], 'projekt': basis['projekt'],
+                                                     'rolle': n['rolle'], 'anweisung': n['anweisung'], 'temperatur': 0.3, 'max_token': 6000 if n['rolle'] == 'coder' else 1500,
+                                                     'zeitlimit': basis['zeitlimit']})          # Mitarbeiter erben das Zeitlimit des Managers
+                    z, a = coder_agenten.anlegen(z, eing)
+                    t = teilnehmer[eingabe['manager']]
+                    angelegt[n['name'].lower()] = (a['id'], {'name': a['name'], 'rolle': a['rolle'], 'vorlage': '', 'weg': t.get('weg'), 'bereit': t.get('bereit', True)})
+                atomic_write_json(self._coder_agenten_datei(), z)
+            return angelegt
+
         mit_manager = 'manager' in eingabe
         try:
             if mit_manager:
-                res = coder_manager.lauf(eingabe['manager'], teilnehmer, eingabe['aufgabe'], frage, runden_max=eingabe['runden'], melde=melde, abbruch=lambda: k['stopp'], phase=phase)
+                res = coder_manager.lauf(eingabe['manager'], teilnehmer, eingabe['aufgabe'], frage, runden_max=eingabe['runden'], melde=melde, abbruch=lambda: k['stopp'], phase=phase,
+                                         einstellen=einstellen)
             else:
                 res = coder_kette.lauf(teilnehmer, eingabe['schritte'], eingabe['aufgabe'], frage, melde=melde, abbruch=lambda: k['stopp'], runden_max=eingabe['runden'])
             with lock:
@@ -5119,7 +5170,7 @@ def make_server(hub: UIXHub, port=0):
                     '/api/uix/shelf': hub.shelf_save,               # eigene Ablage: Audit, kein Gate (Build 19)
                     '/api/uix/scaffold': hub.module_scaffold,
                     '/api/uix/vorgabe': hub.vorgabe_propose,        # SEDRA schlägt eine Vorgabe vor – legt nichts an
-                    '/api/guard/datenschutz': hub.guard_datenschutz,   # Modus Datenschutz EU an/aus: Audit, im Logbuch
+                    '/api/guard/datenschutz': hub.guard_datenschutz_seite,   # Modus Datenschutz EU an/aus: über die Tür (Antrag), Audit, im Logbuch
                     '/api/guard/vorpruefung': hub.vorpruefung,         # beratend, blockt nie
                     '/api/guard/probe': hub.guard_probe,            # read-only in der Sache: prüft nur, ruft kein Modell, speichert nichts
                     '/api/gateway/vorgang': lambda p: hub.gateway_get(str((p or {}).get('id') or '')),   # read-only: ein Vorgang mit Entwurf
@@ -5212,13 +5263,13 @@ def make_server(hub: UIXHub, port=0):
                     '/api/entwurf/list': hub.entwurf_list,
                     '/api/chat/kombi': lambda p: hub._verlauf('kombi', p, hub.chat_kombi(p)),              # Lokal + KI: erst das lokale Modell, dann die Cloud prüft (ein Fenster)
                     '/api/uix/coder/speichern': hub.coder_speichern_antrag,         # App Coder: Speichern nur als Antrag an die Freigaben (coder_speichern.py)
-                    '/api/uix/coder/speichern/anwenden': hub.coder_speichern_anwenden,
+                    '/api/uix/coder/speichern/anwenden': hub.coder_speichern_anwenden_seite,
                     '/api/uix/coder/zustand': hub.coder_zustand_sichern,               # App Coder: kleiner gemerkter Zustand (coder_zustand.py)
                     '/api/uix/coder/verwalten': hub.coder_verwalten_antrag,           # App Coder: neuer Ordner, Umbenennen, Löschen nur als Antrag (coder_verwalten.py)
-                    '/api/uix/coder/verwalten/anwenden': hub.coder_verwalten_anwenden,
-                    '/api/uix/coder/agent': hub.coder_agent,                      # App Coder: Frage an ein Modell mit Dateikontext, nur Text zurück (coder_agent.py)
-                    '/api/uix/coder/agenten': hub.coder_agenten_neu,              # App Coder: eigene Agenten anlegen (coder_agenten.py)
-                    '/api/uix/coder/ketten': hub.coder_ketten_neu,                # App Coder: Kette von Agenten starten oder stoppen (coder_kette.py)
+                    '/api/uix/coder/verwalten/anwenden': hub.coder_verwalten_anwenden_seite,
+                    '/api/uix/coder/agent': hub.coder_agent_seite,                      # App Coder: Frage an ein Modell mit Dateikontext, nur Text zurück (coder_agent.py)
+                    '/api/uix/coder/agenten': hub.coder_agenten_seite,              # App Coder: eigene Agenten anlegen (coder_agenten.py)
+                    '/api/uix/coder/ketten': hub.coder_ketten_seite,                # App Coder: Kette von Agenten starten oder stoppen (coder_kette.py)
                     '/api/chat/cloud': lambda p: hub._verlauf('cloud', p, hub.chat_cloud(p)),              # Gespräch mit einem Cloud-Modell (Wahl neben Senden); Inhaltsschutz
                     '/api/cloud/key': hub.cloud_key_seite,
                     '/api/cloud/module-model': hub.cloud_module_model_seite,   # welches Modell ein Modul nutzt (KI Labor)                        # Schlüssel verschlüsselt ablegen oder löschen; nie zurückgeben

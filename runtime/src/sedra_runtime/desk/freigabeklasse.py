@@ -50,6 +50,11 @@ ARTEN = {
     'harness:master_schalten': H,                  # Master-Modus einschalten: Rechte für später (nur die laufende Sitzung); Aus ist N (IMMER_N via `zuruecknehmen` gibt es dafür nicht: Aus ist keine Entscheidung)
     # Routen, die vor G9 ohne Gate etwas der Klasse H taten (Befund N6, E12)
     'route:cloud_save': H, 'route:cloud_key': H, 'route:cloud_module_model': H, 'route:candidate_test': H,
+    'route:coder_agenten': H, 'route:coder_ketten': H,         # App Coder: Agenten anlegen, Kette starten (Läufe) – nur über die Tür
+    'route:coder_agent': H, 'route:coder_speichern_anwenden': H, 'route:coder_verwalten_anwenden': H,   # App Coder: Cloud-Frage mit Dateien; Schreiben (Captain-Zustimmung im Auftrag)
+    'request:coder_speichern': H,                # App Coder: Antrag, eine Datei zu ändern (geschrieben wird erst nach Freigabe)
+    'route:workflow_auto': H,                    # Knopf „Workflow mit KI testen“: Freigabe eines Laufs nur über die Tür (18.11.2026)
+    'route:guard_datenschutz': H,                # Modus Datenschutz EU an/aus: nur über die Tür (Captain-Freigabe 18.11.2026)
 }
 
 # Jeder Weg, den eine Entscheidung anbieten kann (desk/decisions.WAYS, Harness-Karte, G2/G6). Ein unbekannter Weg ist H.
@@ -166,6 +171,12 @@ ROUTEN_SERVER = {
     '/api/guard/probe': ('liest', None, ''),
     '/api/uix/coder/zustand': ('handlung', N, 'App Coder: kleiner gemerkter Zustand, keine Rechte'),
     '/api/uix/coder/verwalten': ('antrag', None, 'request:coder_verwalten'),
+    '/api/uix/coder/agent': ('handlung', H, 'App Coder: Frage an ein Modell mit Dateien; Cloud-Weg geht nach außen (hinter der Tür)'),
+    '/api/uix/coder/agenten': ('handlung', H, 'App Coder: eigene Agenten mit Modell anlegen (hinter der Tür)'),
+    '/api/uix/coder/ketten': ('handlung', H, 'App Coder: Agentenkette starten oder stoppen, führt Läufe aus (hinter der Tür)'),
+    '/api/uix/coder/speichern': ('antrag', None, 'request:coder_speichern'),
+    '/api/uix/coder/speichern/anwenden': ('handlung', H, 'App Coder: schreibt die freigegebene Änderung (hinter der Tür)'),
+    '/api/uix/coder/verwalten/anwenden': ('handlung', H, 'App Coder: führt die freigegebene Ordner-Änderung aus (hinter der Tür)'),
     '/api/guard/datenschutz': ('handlung', H,'Modus Datenschutz EU an/aus: nur der Captain (Schalter, Audit); Captain-Freigabe 18.11.2026'),
     '/api/guard/vorpruefung': ('handlung', N, 'beratend, blockt nie, liefert nie den Text zurueck, speichert nichts (Captain-Freigabe 18.11.2026)'),
     '/api/gateway/vorgang': ('liest', None, ''),
@@ -345,6 +356,8 @@ APPROVE_STELLEN = {
                                                       'grund': 'Ausführung unter einer schon erteilten Freigabe; die Erteilung selbst ist H (Aufgabe, Sitzungs-Erlaubnis)'},
     'harness/freigabe.py:beantworten:guard.approve': {'guard': True, 'kanal': 'seite|vorarbeiter', 'tuer': True,
                                                       'grund': 'hinter der Tür: harness/api.beantworten (Karte und Posteingang, F3)'},
+    'workflows/desk.py:_freigeben:rt.guard.approve': {'guard': True, 'kanal': 'seite', 'tuer': True,
+                                                      'grund': 'hinter der Tür: Knopf „Workflow mit KI testen“ über hub.freigabe_tuer (_auto_lauf), Bindung an die Mission (18.11.2026)'},
     'uix_server.py:approve_gate:self.runtime.guard.approve': {'guard': True, 'kanal': 'seite', 'tuer': True,
                                                               'grund': 'hinter der Tür: /api/mission/approve über approve_gate_seite (F2), decide (F1)'},
     'desk/gated.py:decide:rt.guard.approve': {'guard': True, 'kanal': 'seite', 'tuer': True,
@@ -355,7 +368,7 @@ APPROVE_STELLEN = {
 ANTWORT_OHNE_GUARD = {'_answer_crossing': 'boundary', '_answer_scheduler': 'cloud_offload|slot_server', 'content_guard.answer': 'content'}
 
 # Routen der Seite, die in G9 hinter die Tür kamen (E12, Befund N6): die Route ruft UIXHub.freigabe_tuer
-HINTER_DER_TUER = {'/api/mission/approve': 'gate', '/api/cloud/save': 'route:cloud_save', '/api/cloud/key': 'route:cloud_key',
+HINTER_DER_TUER = {'/api/mission/approve': 'gate', '/api/guard/datenschutz': 'route:guard_datenschutz', '/api/uix/coder/agent': 'route:coder_agent', '/api/uix/coder/agenten': 'route:coder_agenten', '/api/uix/coder/ketten': 'route:coder_ketten', '/api/uix/coder/speichern/anwenden': 'route:coder_speichern_anwenden', '/api/uix/coder/verwalten/anwenden': 'route:coder_verwalten_anwenden', '/api/cloud/save': 'route:cloud_save','/api/cloud/key': 'route:cloud_key',
                    '/api/cloud/module-model': 'route:cloud_module_model', '/api/candidate': 'route:candidate_test'}
 # Befund N6 (G11): Handlungen ohne Gate mit Wirkungen der Klasse H, die (noch) nicht hinter der Tür liegen. Nach G9 leer.
 BEFUNDE_OHNE_GATE = tuple(sorted(r for r, (art, kl, _n) in ROUTEN_SERVER.items() if art == 'handlung' and kl == H and r not in HINTER_DER_TUER))
