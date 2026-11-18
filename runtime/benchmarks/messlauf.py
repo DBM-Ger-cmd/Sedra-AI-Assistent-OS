@@ -122,8 +122,11 @@ def main(argv):
     modelle = modelle_ordner(argv[argv.index("--modelle") + 1] if "--modelle" in argv else None)
     plan = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
     modell = plan["modell"].replace("<modelle>", modelle)
-    build = re.search(r"^\s*engine_build:\s*(\S+)", (RUNTIME / "config" / "llama_server.yaml").read_text(encoding="utf-8"), re.M).group(1)
-    exe = RUNTIME.parent / "engines" / "llama.cpp" / build / "llama-server.exe"
+    if "--motor" in argv:
+        exe = Path(argv[argv.index("--motor") + 1])
+    else:
+        build = re.search(r"^\s*engine_build:\s*(\S+)", (RUNTIME / "config" / "llama_server.yaml").read_text(encoding="utf-8"), re.M).group(1)
+        exe = RUNTIME.parent / "engines" / "llama.cpp" / build / "llama-server.exe"
     if not Path(modell).is_file() or not exe.is_file():
         raise SystemExit("Modelldatei oder Motor fehlt: %s | %s" % (modell, exe))
     if fremde_server() or gpu_belegt() > 3584:

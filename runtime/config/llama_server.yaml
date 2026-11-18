@@ -47,8 +47,10 @@ llama_server:
   # Where the model files live (model_removal.py moves removed ones to <models_root>/_sedra_entfernt/).
   models_root: '<modelle>'      # the folder of this PC is in runtime/config/local_paths.yaml (not in git)
   # 2026-10-12 (Captain approval 2026-10-11): b11160 is the engine of the stable runs (FA on, KV q8_0; night run 2026-10-11: 0 crashes, 0 driver events).
-  # b11371 stays installed; to go back set engine_build: b11371 (its zip pins below stay for engine_install).
-  engine_build: b11160
+  # 2026-11-18 (Captain): b12359 is the engine of the new standard (official release b12359, installed with both zips verified; 6 of 6 long 35B-MTP runs without crash under the GPU debug mode).
+  # b11160 and b11371 stay installed; to go back set engine_build: b11160 (or b11371). Their pins below stay for engine_install.
+  engine_build: b12359
   engine_assets:
+    llama-b12359-bin-win-cuda-12.4-x64.zip: e9c0abf442e8339c06728366c1ad2c711332f9939c0c00603fb75d85fd44c914
     llama-b11371-bin-win-cuda-12.4-x64.zip: 72cd63b7daea25bcf9e638e144588c1b53351127c2ad9e1810ee9188d3d82abf
     cudart-llama-bin-win-cuda-12.4-x64.zip: 8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6
