@@ -15,6 +15,7 @@
   function inChats(k) {
     const n = gesehen[k.id] || 0;
     k.protokoll.slice(n).forEach(function (e) {
+      if (e.art === 'einstellung') { if (S.ladeAgenten) S.ladeAgenten(); return; }          /* der Manager hat Mitarbeiter eingestellt: die Agentenliste neu holen */
       const chat = S.agentChats[e.agent] || (S.agentChats[e.agent] = []);
       chat.push({ von: T('ag_von', e.von), ich: true, text: e.frage });
       chat.push({ von: e.name, ich: false, text: e.status === 'ok' ? e.antwort : T('ag_fehler', e.grund || '?') });
@@ -71,7 +72,7 @@
     const box = el('div', { class: 'agent-formular', style: 'padding:6px 4px;display:flex;flex-direction:column;gap:6px' });
     if (!agenten.length) { box.appendChild(el('div', { class: 'leer', text: T('ke_braucht_agenten') })); return box; }
     if (!f.schritte.length) f.schritte = vorschlag(agenten);
-    if (f.manager === undefined) f.manager = (agenten.filter(function (a) { return a.vorlage === 'manager'; })[0] || {}).id || '';          /* ein Agent mit der SEDRA-Rolle Manager ist vorgewählt */
+    if (f.manager === undefined) f.manager = (agenten.filter(function (a) { return a.vorlage === 'manager' || a.rolle === 'manager'; })[0] || {}).id || '';          /* ein Agent mit der SEDRA-Rolle Manager ist vorgewählt */
     if (f.manager && !agenten.some(function (a) { return a.id === f.manager; })) f.manager = '';
     const k = S.ketten[S.ketten.length - 1], an = !!k && k.status === 'laeuft';
     const manager = el('select', { class: 'feld', 'aria-label': T('ke_manager'), data: { fid: 'ke:manager' }, on: { change: function () { f.manager = manager.value; S.melde('seite'); } } },

@@ -33,13 +33,20 @@ class Rein(unittest.TestCase):
             ca.pruefe(self.gut(projekt="", dateien=["src/main.py"]))
 
     def test_pruefe_lehnt_schlechtes_ab(self):
-        for kw in ({"text": ""}, {"text": "x" * 4001}, {"route": "mond"}, {"modus": "zerstoere"}, {"projekt": "a/b"}, {"projekt": ""},
+        for kw in ({"text": ""}, {"text": "x" * 12001}, {"route": "mond"}, {"modus": "zerstoere"}, {"projekt": "a/b"}, {"projekt": ""},
                    {"dateien": ["a"] * 6}, {"dateien": [1]}, {"dateien": "a"}, {"history": [{"role": "system", "content": "x"}]},
                    {"route": "cloud"}, {"route": "cloud", "provider": "NVIDIA!", "model": "m"}, {"route": "cloud", "provider": "nvidia", "model": ""}):
             with self.assertRaises(ValueError, msg=str(kw)):
                 ca.pruefe(self.gut(**kw))
         with self.assertRaises(ValueError):
             ca.pruefe("kein dict")
+
+    def test_langer_verlauf_wird_von_vorn_gekuerzt(self):
+        verlauf = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" * 6000} for i in range(8)]
+        p = ca.pruefe(self.gut(history=verlauf))
+        self.assertLessEqual(sum(len(h["content"]) for h in p["history"]), ca.VERLAUF_GESAMT)
+        self.assertTrue(p["history"][-1]["content"].startswith("7"), "die neuesten Beiträge bleiben")
+        self.assertLess(len(p["history"]), 8)
 
     def test_kontext_sperrliste_binaer_gross_kuerzung(self):
         daten = {"a.py": {"inhalt": "x" * 9000}, "b.bin": {"binary": True}, "c.txt": {"too_large": True}, "d.md": {"inhalt": "hallo"}}
@@ -164,6 +171,51 @@ class Hub(unittest.TestCase):
         out = self.frage(route="cloud", provider="nvidia", model="m1")
         self.assertEqual((out["status"], out["gruende"]), ("blocked", ["SG_PERSONAL_CLOUD"]))
         self.assertNotIn("antwort", out)
+
+    def test_cloud_fehler_ist_eine_antwort_mit_grund_und_das_zeitlimit_waechst_mit_den_token(self):
+        from sedra_runtime import labor
+        from sedra_runtime.models.base import ModelAdapterError
+        gesehen = []
+
+        def falsch(cfg, pid, model, messages, environ=None, key_store=None, audit=None, max_tokens=None):
+            gesehen.append(cfg["providers"][pid]["timeout_s"])
+            raise ModelAdapterError("cloud_api_error:TimeoutError")
+        alt = labor.cloud_chat
+        labor.cloud_chat = falsch
+        self.addCleanup(setattr, labor, "cloud_chat", alt)
+        self.hub._labor_provider = lambda payload: ({"providers": {"nvidia": {"timeout_s": 60}}}, payload["provider"])
+        out = self.frage(route="cloud", provider="nvidia", model="m1", dateien=[], max_token=3000)
+        self.assertEqual((out["status"], out["gruende"]), ("failed", ["cloud_api_error:TimeoutError"]))
+        self.assertEqual(gesehen, [260], "60 s plus 3000 Token / 15; die Einstellung des Captains wird nur für diesen Aufruf angehoben")
+        self.frage(route="cloud", provider="nvidia", model="m1", dateien=[], max_token=600)
+        self.assertEqual(gesehen[-1], 100)
+        self.frage(route="cloud", provider="nvidia", model="m1", dateien=[], max_token=3000, zeitlimit=900)
+        self.assertEqual(gesehen[-1], 900, "ein festes Zeitlimit des Agenten gilt, auch über der Automatik")
+        self.frage(route="cloud", provider="nvidia", model="m1", dateien=[], max_token=3000, zeitlimit=45)
+        self.assertEqual(gesehen[-1], 45, "und auch darunter: der Captain bestimmt es")
+        a = self.agent(route="cloud", provider="nvidia", model="m1", projekt="", zeitlimit=600)
+        self.assertEqual(a["zeitlimit"], 600)
+        self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertEqual(gesehen[-1], 600, "das Zeitlimit des Agenten kommt aus seiner Einstellung")
+
+    def test_kette_wiederholt_nach_voruebergehendem_cloud_fehler(self):
+        from sedra_runtime import labor
+        from sedra_runtime.models.base import ModelAdapterError
+        aufrufe = []
+
+        def falsch(cfg, pid, model, messages, environ=None, key_store=None, audit=None, max_tokens=None):
+            aufrufe.append(1)
+            if len(aufrufe) == 1:
+                raise ModelAdapterError("cloud_api_error:TimeoutError")
+            return {"status": "completed", "reply": "Jetzt geht es", "provider": pid, "model": model}
+        alt = labor.cloud_chat
+        labor.cloud_chat = falsch
+        self.addCleanup(setattr, labor, "cloud_chat", alt)
+        self.hub._labor_provider = lambda payload: ({"providers": {"nvidia": {}}}, payload["provider"])
+        self.hub.KETTE_TAKT_S = 0.01
+        a = self.agent(name="Cloud", route="cloud", provider="nvidia", model="m1")
+        k = self.kette_warten(self.hub.coder_ketten_neu({"schritte": [a["id"]], "aufgabe": "x"})["kette"]["id"])
+        self.assertEqual((k["status"], k["ergebnis"], len(aufrufe)), ("fertig", "Jetzt geht es", 2))
 
     def test_audit_ohne_frage_und_dateitext(self):
         self.modell_da()
@@ -300,6 +352,34 @@ class Hub(unittest.TestCase):
             self.hub.coder_ketten_neu({"manager": "CA-00000000", "aufgabe": "x"})
         with self.assertRaises(ValueError):
             self.hub.coder_ketten_neu({"manager": m["id"], "aufgabe": ""})
+
+    def test_manager_stellt_zwei_mitarbeiter_ein_auf_seinem_modell(self):
+        class Folge:
+            def __init__(self, antworten):
+                self.rest, self.gesehen = list(antworten), []
+
+            def execute(self, mission, request):
+                self.gesehen.append(request)
+                return {"status": "completed", "model_result": {"content": self.rest.pop(0)}}
+
+        class Server:
+            def loaded_models(self):
+                return [{"identifier": "test-modell"}]
+        plan = ('```json\n{"schritte": ["Entwickler", "Kontrolle"], "runden": 0, "begruendung": "zwei neue",'
+                ' "einstellen": [{"name": "Entwickler", "rolle": "coder", "anweisung": "Nur eine Datei index.html"}, {"name": "Kontrolle", "rolle": "pruefer"}]}\n```')
+        self.rt.llama_server = Server()
+        self.rt.control = ctl = Folge([plan, "<html>Seite</html>", "Gut. URTEIL: ÜBERNEHMEN", "ENTSCHEIDUNG: FERTIG\nSeite ist fertig."])
+        m = self.agent(name="Chef", vorlage="manager", route="lokal", model="test-modell")
+        k = self.kette_warten(self.hub.coder_ketten_neu({"manager": m["id"], "aufgabe": "Baue eine Seite"})["kette"]["id"])
+        self.assertEqual((k["status"], k["zusammenfassung"], k["namen"]), ("fertig", "Seite ist fertig.", ["Entwickler", "Kontrolle"]))
+        self.assertEqual(k["ergebnis"], "Gut. URTEIL: ÜBERNEHMEN")
+        agenten = {a["name"]: a for a in self.hub.coder_agenten_lesen()["agenten"]}
+        self.assertEqual(sorted(agenten), ["Chef", "Entwickler", "Kontrolle"], "die eingestellten Agenten bleiben bestehen")
+        e = agenten["Entwickler"]
+        self.assertEqual((e["rolle"], e["anweisung"], e["max_token"], e["route"], e["model"]), ("coder", "Nur eine Datei index.html", 6000, "lokal", "test-modell"))
+        self.assertEqual((agenten["Kontrolle"]["rolle"], agenten["Kontrolle"]["max_token"]), ("pruefer", 1500))
+        self.assertIn("Nur eine Datei index.html", json.dumps(ctl.gesehen[1]["messages"], ensure_ascii=False), "die Anweisung des Managers steht im Systemtext des Mitarbeiters")
+        self.assertIn("einstellung", [e["art"] for e in k["protokoll"]])
 
     def test_agent_mit_eigenem_lokalen_modell_nur_wenn_geladen(self):
         self.modell_da("Antwort")

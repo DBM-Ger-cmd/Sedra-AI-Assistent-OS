@@ -37,6 +37,15 @@ class KetteTest(unittest.TestCase):
         self.assertEqual(out['ergebnis'], 'Sieht gut aus. URTEIL: ÜBERNEHMEN')
         self.assertEqual([e['art'] for e in out['protokoll']], ['schritt'] * 3)
 
+    def test_eine_ganze_datei_geht_ungekuerzt_an_den_naechsten_agenten(self):
+        code = '<html>' + 'x' * 8000 + '</html>'          # früher schnitt die Kette bei 2600 Zeichen ab: der Prüfer sah halben Code
+        f = Skript(P=['Plan'], C=[code], R=['URTEIL: ÜBERNEHMEN'])
+        out = ck.lauf(TEIL, ['P', 'C', 'R'], 'Baue X', f)
+        self.assertIn(code, f.gefragt[2][1])
+        self.assertEqual(out['protokoll'][1]['antwort'], code)
+        from sedra_runtime import coder_agent
+        self.assertLess(len(f.gefragt[2][1]), coder_agent.TEXT_MAX, 'die Frage bleibt unter dem Grenzwert des Servers')
+
     def test_rueckfrage_geht_an_den_angefragten_und_zurueck(self):
         f = Skript(P=['Plan', 'Es ist die Datei a.py'], C=['Ich brauche mehr.\nRÜCKFRAGE AN Planer: Welche Datei?', 'Fertig mit a.py'])
         out = ck.lauf(TEIL, ['P', 'C'], 'Baue X', f)

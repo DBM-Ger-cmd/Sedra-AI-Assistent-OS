@@ -46,7 +46,10 @@ class AgentenTest(unittest.TestCase):
         self.assertEqual((a['rolle'], a['anweisung'], a['temperatur'], a['max_token']), ('pruefer', 'streng prüfen', 0.1, 800))
         standard = ca.pruefe_neu({'route': 'lokal'})
         self.assertEqual((standard['rolle'], standard['temperatur'], standard['max_token']), ('allgemein', 0.3, 1500))
-        for bad in ({'rolle': 'koenig'}, {'anweisung': 'x' * 1501}, {'temperatur': 1.5}, {'temperatur': True}, {'max_token': 50}, {'max_token': 99999}, {'max_token': 1.5}):
+        self.assertEqual(ca.pruefe_neu({'route': 'lokal', 'zeitlimit': 600})['zeitlimit'], 600)
+        self.assertEqual(ca.pruefe_neu({'route': 'lokal', 'max_token': 6000})['max_token'], 6000, 'ganze Dateien brauchen lange Antworten')
+        self.assertEqual(ca.pruefe_neu({'route': 'lokal'})['zeitlimit'], 0, 'Standard: automatisch')
+        for bad in ({'zeitlimit': 10}, {'zeitlimit': 1801}, {'zeitlimit': True}, {'zeitlimit': 60.5}, {'zeitlimit': '60'}, {'rolle': 'koenig'}, {'anweisung': 'x' * 1501}, {'temperatur': 1.5}, {'temperatur': True}, {'max_token': 50}, {'max_token': 8001}, {'max_token': 99999}, {'max_token': 1.5}):
             with self.assertRaises(ValueError, msg=str(bad)):
                 ca.pruefe_neu({'route': 'lokal', **bad})
 
@@ -82,6 +85,17 @@ class AgentenTest(unittest.TestCase):
         self.assertIn('keine Werkzeuge', text)
         p['vorlage_text'] = text
         self.assertIn('Du prüfst.', coder_agent.nachrichten(p, '')[0]['content'])
+
+    def test_rolle_manager(self):
+        from sedra_runtime import coder_agent
+        a = ca.pruefe_neu({'route': 'cloud', 'provider': 'nvidia', 'model': 'm', 'rolle': 'manager'})
+        self.assertEqual(a['rolle'], 'manager')
+        p = coder_agent.pruefe({'text': 'x', 'rolle': 'manager'})
+        system = coder_agent.nachrichten(p, '')[0]['content']
+        self.assertIn('Rolle Manager', system)
+        self.assertIn('Du schreibst selbst keinen Code', system)
+        self.assertEqual(coder_agent.ROLLEN_VORGABEN['manager']['rolle'], 'manager', 'die SEDRA-Rolle Manager setzt die Rolle Manager')
+        self.assertEqual(coder_agent.ROLLEN_VORGABEN['vorarbeiter']['rolle'], 'manager')
 
     def test_vorgaben_gehoeren_zu_gueltigen_optionen(self):
         from sedra_runtime import coder_agent

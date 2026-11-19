@@ -17,7 +17,9 @@ import re
 SCHRITTE_MAX = 5
 RUNDEN_MAX = 3                 # Nacharbeit nach einem Prüfer-Urteil
 RUECKFRAGEN_MAX = 3            # je Schritt
-WEITER_MAX = 2600              # so viel einer Antwort geht an den nächsten Agenten
+ANTWORT_MAX = 12000            # so viel einer Antwort steht im Protokoll (und damit in den Chats)
+FRAGE_MAX = 11000             # so viel einer Frage geht an einen Agenten (mit Hinweis unter coder_agent.TEXT_MAX)
+WEITER_MAX = 9000              # so viel einer Antwort geht an den nächsten Agenten
 ZEILE_MAX = 700                # so viel steht je Eintrag im Protokoll
 PROTOKOLL_MAX = 80
 
@@ -92,14 +94,14 @@ def lauf(teilnehmer, schritte, aufgabe, frage, *, melde=None, abbruch=None, rund
     def stelle(aid, von, text, art):
         if abbruch is not None and abbruch():
             raise Abgebrochen('abgebrochen')
-        out = frage(aid, _kappe(text, 3200) + '\n\n' + hinweis(teilnehmer, aid))
+        out = frage(aid, _kappe(text, FRAGE_MAX) + '\n\n' + hinweis(teilnehmer, aid))
         eintrag = {'agent': aid, 'name': namen(aid), 'von': von, 'art': art, 'frage': _kappe(text, ZEILE_MAX),
                    'status': 'ok' if out.get('status') == 'completed' else 'fehler', 'antwort': ''}
         if out.get('status') != 'completed':
             eintrag['grund'] = ','.join(str(g) for g in (out.get('gruende') or [out.get('status')])[:3])[:120]
             _ablegen(eintrag)
             raise Abgebrochen('fehler', eintrag['grund'])
-        eintrag['antwort'] = _kappe(out.get('antwort'), 3000)
+        eintrag['antwort'] = _kappe(out.get('antwort'), ANTWORT_MAX)
         _ablegen(eintrag)
         return str(out.get('antwort') or '').strip()
 

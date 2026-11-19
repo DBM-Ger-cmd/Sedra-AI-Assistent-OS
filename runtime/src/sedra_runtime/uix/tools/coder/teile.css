@@ -148,6 +148,10 @@
 .t-coder .agent-seite-body p { margin: 0 0 12px; }
 .t-coder .agent-seite-spalten { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 20px; align-items: start; }
 .t-coder .agent-seite-spalten .breit { grid-column: 1 / -1; }
+.t-coder .agent-modelle { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 4px; }
+.t-coder .agent-modelle-spalte { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.t-coder .agent-modelle-liste { max-height: 128px; overflow: auto; border: 1px solid var(--rand); border-radius: 4px; }
+.t-coder .agent-modelle-liste .listen-zeile { width: 100%; text-align: left; }
 .t-coder .agent-feld { display: flex; flex-direction: column; gap: 4px; }
 .t-coder .agent-seite-fuss { flex: none; display: flex; align-items: center; gap: 16px; padding: 10px 24px; border-top: 1px solid var(--rand); }
 .t-coder .agent-seite-fuss .knopf { padding: 7px 18px; font-weight: 600; }

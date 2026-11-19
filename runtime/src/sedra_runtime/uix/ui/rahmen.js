@@ -13,10 +13,12 @@
   let nr = 0;
 
   const FRIST_MS = 15000;                         // Härtung 30.10. (HU-L15): ohne Antwort des Kerns hängt das Werkzeug nicht still
-  function senden(op, extra){
+  const FRIST_MAX_MS = 30 * 60 * 1000;            // eine Frage an ein Cloud-Modell darf länger dauern: das Werkzeug nennt seine Frist (ctx.api … {frist: ms}), höchstens 30 Minuten
+  function senden(op, extra, frist){
+    const grenze = Math.min(Math.max(Number(frist) || FRIST_MS, FRIST_MS), FRIST_MAX_MS);
     return new Promise((ok, bad)=>{
       const id = 'r' + (++nr);
-      const t = setTimeout(()=>{ if(offen.delete(id)) bad(new Error('Keine Antwort vom Kern (' + op + ')')); }, FRIST_MS);
+      const t = setTimeout(()=>{ if(offen.delete(id)) bad(new Error('Keine Antwort vom Kern (' + op + ')')); }, grenze);
       offen.set(id, {ok: v=>{ clearTimeout(t); ok(v); }, bad: e=>{ clearTimeout(t); bad(e); }});
       window.parent.postMessage(Object.assign({id, op}, extra), '*');
     });
@@ -42,7 +44,7 @@
       object: null,
       api: (path, optionen)=>{
         const o = optionen || {};
-        return senden('api', {path, method: String(o.method || 'GET').toUpperCase(), body: o.body});
+        return senden('api', {path, method: String(o.method || 'GET').toUpperCase(), body: o.body}, o.frist);
       },
       bus: {
         // ein Rahmen sendet keine Ereignisse; er hört nur die, die sein Manifest listet

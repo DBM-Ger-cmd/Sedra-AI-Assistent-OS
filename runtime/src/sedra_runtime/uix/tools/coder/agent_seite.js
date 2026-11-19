@@ -5,7 +5,7 @@
   'use strict';
   const S = root.SIDE, el = S.el, T = S.T;
   S.sonderBau = S.sonderBau || {};
-  const F = S.agentForm = { wegId: '', name: '', vorlage: '', rolle: 'allgemein', temperatur: '0.3', laenge: '1500', anweisung: '', fehler: '', laeuft: false };
+  const F = S.agentForm = { wegId: '', name: '', vorlage: '', rolle: 'allgemein', temperatur: '0.3', laenge: '1500', zeit: '0', anweisung: '', fehler: '', laeuft: false };
 
   function neuzeichnen() { S.melde('editor'); }
 
@@ -51,12 +51,12 @@
     F.fehler = ''; F.laeuft = true; neuzeichnen();
     let id = null;
     try {
-      id = await S.neuerAgent(F.wegId, F.name, { rolle: F.rolle, anweisung: F.anweisung, temperatur: Number(F.temperatur), max_token: Number(F.laenge), vorlage: F.vorlage });
+      id = await S.neuerAgent(F.wegId, F.name, { rolle: F.rolle, anweisung: F.anweisung, temperatur: Number(F.temperatur), max_token: Number(F.laenge), vorlage: F.vorlage, zeitlimit: Number(F.zeit) });
     } catch (e) { S.agentFehler = T('ag_anlegen_fehler', String((e && e.message) || '?').slice(0, 160)); }
     F.laeuft = false;
     if (id) {
       const neu = (S.eigeneAgenten || []).filter(function (a) { return a.id === id; })[0];
-      F.name = ''; F.anweisung = ''; F.vorlage = ''; F.rolle = 'allgemein'; F.temperatur = '0.3'; F.laenge = '1500';
+      F.name = ''; F.anweisung = ''; F.vorlage = ''; F.rolle = 'allgemein'; F.temperatur = '0.3'; F.laenge = '1500'; F.zeit = '0';
       S.sag(T('ag_angelegt', neu ? neu.name : ''));
       S.schliesse('agent-neu');                                  /* der neue Agent ist gewählt: sein Chat steht rechts */
       S.z.seiteRechts = true; S.z.rechtsReiter = 'chat'; S.merke(); S.melde('layout'); S.melde('rechts');
@@ -75,24 +75,39 @@
     anweisung.value = F.anweisung;
     anweisung.addEventListener('input', function () { F.anweisung = anweisung.value; });
 
-    const modell = auswahl('an:modell', 'ag_modell_wahl', S.wege.map(function (w) { return [w.id, w.name]; }), F.wegId, function (x) { F.wegId = x; neuzeichnen(); });
+    /* Die Modelle als zwei Listen nebeneinander: links die Cloud-Modelle, rechts die lokalen (mit „nicht geladen“); ein Klick wählt. */
+    function modellListe(titel, wege) {
+      const liste = el('div', { class: 'agent-modelle-liste', role: 'listbox', 'aria-label': T(titel) },
+        wege.length ? wege.map(function (w) {
+          const an = w.id === F.wegId, wartet = w.route === 'lokal' && !w.geladen;
+          return el('button', { class: 'listen-zeile' + (an ? ' gewaehlt' : ''), type: 'button', role: 'option', 'aria-selected': an ? 'true' : 'false', data: { fid: 'an:weg:' + w.id },
+            on: { click: function () { F.wegId = w.id; neuzeichnen(); } } },
+            [S.sym('agent', 14), el('span', { class: 'zeile-name', text: w.kurz || w.name }), el('span', { class: 'zustand ' + (wartet ? 'wartet' : 'aktiv'), text: T(wartet ? 'weg_nicht_geladen' : 'weg_bereit') })]);
+        }) : [el('div', { class: 'leer', text: T('ag_modelle_keine') })]);
+      return el('div', { class: 'agent-modelle-spalte' }, [el('span', { class: 'zeile-name', text: T(titel) + ' (' + wege.length + ')' }), liste]);
+    }
+    const modelle = el('div', { class: 'agent-modelle breit' }, [
+      modellListe('ag_modelle_cloud', S.wege.filter(function (w) { return w.route === 'cloud'; })),
+      modellListe('ag_modelle_lokal', S.wege.filter(function (w) { return w.route === 'lokal'; }))]);
     const vorlage = auswahl('an:vorlage', 'ag_vorlage', [['', T('ag_vorlage_keine')]].concat((S.vorlagen || []).map(function (x) { return [x.id, x.name]; })), F.vorlage, vorlageGewaehlt);
-    const rolle = auswahl('an:rolle', 'ag_rolle', [['allgemein', T('ro_allgemein')], ['planer', T('ro_planer')], ['coder', T('ro_coder')], ['pruefer', T('ro_pruefer')], ['rueckblick', T('ro_rueckblick')]], F.rolle, function (x) { F.rolle = x; });
+    const rolle = auswahl('an:rolle', 'ag_rolle', [['allgemein', T('ro_allgemein')], ['manager', T('ro_manager')], ['planer', T('ro_planer')], ['coder', T('ro_coder')], ['pruefer', T('ro_pruefer')], ['rueckblick', T('ro_rueckblick')]], F.rolle, function (x) { F.rolle = x; });
     const temp = auswahl('an:temp', 'ag_temperatur', [['0.1', T('te_genau')], ['0.3', T('te_ausgewogen')], ['0.7', T('te_kreativ')]], F.temperatur, function (x) { F.temperatur = x; });
-    const laenge = auswahl('an:laenge', 'ag_laenge', [['600', T('la_kurz')], ['1500', T('la_normal')], ['3000', T('la_lang')]], F.laenge, function (x) { F.laenge = x; });
+    const laenge = auswahl('an:laenge', 'ag_laenge', [['600', T('la_kurz')], ['1500', T('la_normal')], ['3000', T('la_lang')], ['6000', T('la_sehr_lang')]], F.laenge, function (x) { F.laenge = x; });
 
+    const zeit = auswahl('an:zeit', 'ag_zeitlimit', [['0', T('zl_auto')]].concat([60, 120, 240, 480, 900, 1800].map(function (s) { return [String(s), T('zl_min', s / 60)]; })), F.zeit, function (x) { F.zeit = x; });
     const knopf = el('button', { class: 'knopf', type: 'button', disabled: F.laeuft || !S.wege.length, data: { fid: 'an:anlegen' }, on: { click: anlegen } },
       [T(F.laeuft ? 'ag_wird_angelegt' : 'ag_jetzt_anlegen')]);
 
     /* Zwei Spalten, damit die Seite auch in dem niedrigen mittleren Bereich nicht lang wird; der Knopf steht in einer festen Fußzeile und ist immer zu sehen. */
     const spalten = el('div', { class: 'agent-seite-spalten' }, [
-      feld('ag_modell_wahl', modell, S.wege.length ? '' : T('weg_keine')),
+      el('div', { class: 'breit' }, [el('span', { class: 'zeile-name', text: T('ag_modell_wahl') }), modelle, S.wege.length ? null : el('span', { class: 'zeile-neben', text: T('weg_keine') })]),
       feld('ag_name_platz', name),
       feld('ag_vorlage', vorlage, v ? v.beschreibung : ''),
       feld('ag_rolle', rolle),
       emp ? el('span', { class: 'zeile-neben breit', role: 'status', text: T('ag_empfohlen', emp) + ' · ' + (gleich ? T('ag_geladen_ja') : T('ag_geladen_nein', S.lokalesModell || '–')) }) : null,
       unabhaengigVerletzt() ? el('span', { class: 'zeile-neben breit', role: 'alert', text: T('ag_unabhaengig') }) : null,
       feld('ag_temperatur', temp), feld('ag_laenge', laenge),
+      feld('ag_zeitlimit', zeit, T('ag_zeitlimit_hinweis')),
       el('div', { class: 'breit' }, [feld('ag_anweisung_platz', anweisung)])
     ]);
     return el('div', { class: 'agent-seite', role: 'tabpanel', 'aria-label': T('ag_neu') }, [

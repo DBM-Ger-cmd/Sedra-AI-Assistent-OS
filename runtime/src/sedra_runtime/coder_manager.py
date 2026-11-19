@@ -13,9 +13,13 @@ from __future__ import annotations
 import json
 import re
 
+from . import coder_agent
 from . import coder_kette as kette
 
 VERSUCHE_MAX = 2
+EINSTELLEN_MAX = 3            # so viele Mitarbeiter darf der Manager je Plan einstellen (neue Agenten auf seinem Modell)
+NAME_MAX = 40
+ANWEISUNG_MAX = 600
 BERICHT_ZEILEN = 8
 ENTSCHEIDUNG = re.compile(r'ENTSCHEIDUNG\s*:\s*(FERTIG|NEUE\s+KETTE)', re.I)
 
@@ -27,8 +31,6 @@ def pruefe_start(payload, teilnehmer) -> dict:
     manager = payload.get('manager')
     if not isinstance(manager, str) or manager not in teilnehmer:
         raise ValueError('invalid_manager')
-    if len(teilnehmer) < 2:
-        raise ValueError('no_other_agents')
     aufgabe = str(payload.get('aufgabe') or '').strip()
     if not aufgabe or len(aufgabe) > 3000:
         raise ValueError('task_invalid')
@@ -46,15 +48,20 @@ def agenten_info(teilnehmer, manager) -> str:
             continue
         zeilen.append(f'- {a["name"]} (Rolle {a.get("rolle") or "allgemein"}, SEDRA-Rolle {a.get("vorlage") or "keine"}, Modell {a.get("weg") or "?"}, '
                       f'{"bereit" if a.get("bereit", True) else "Modell NICHT geladen"})')
-    return '\n'.join(zeilen)
+    return '\n'.join(zeilen) or '(noch keine; du darfst Mitarbeiter einstellen)'
 
 
-def plan_frage(aufgabe, teilnehmer, manager, runden_max) -> str:
-    return (f'Auftrag des Captains:\n{aufgabe}\n\nVerfügbare Agenten (nur diese darfst du einsetzen):\n{agenten_info(teilnehmer, manager)}\n\n'
+def plan_frage(aufgabe, teilnehmer, manager, runden_max, einstellen_max=0) -> str:
+    text = (f'Auftrag des Captains:\n{aufgabe}\n\nVorhandene Agenten (nur diese und die, die du einstellst, darfst du einsetzen):\n{agenten_info(teilnehmer, manager)}\n\n'
             'Entscheide, wer in welcher Reihenfolge arbeitet (höchstens fünf Schritte; der Prüfer gehört ans Ende). Antworte NUR mit einem JSON-Block:\n'
             f'```json\n{{"schritte": ["Name", "Name"], "runden": {runden_max}, "begruendung": "kurz"}}\n```\n'
             f'„runden“ sind die Nacharbeits-Runden nach dem Prüfer (0 bis {runden_max}). Ist der Auftrag so einfach, dass du ihn selbst beantworten kannst, '
             'antworte stattdessen mit {"antwort": "…"}. Ein Agent, dessen Modell nicht geladen ist, kann nicht antworten.')
+    if einstellen_max:
+        text += (f'\n\nFehlt dir ein passender Agent, stellst du Mitarbeiter ein (höchstens {einstellen_max}); sie laufen auf deinem Modell. Ergänze den JSON-Block um '
+                 '"einstellen": [{"name": "Entwickler", "rolle": "coder", "anweisung": "was dieser Mitarbeiter tun und beachten soll"}]. '
+                 f'Erlaubte Rollen: {", ".join(coder_agent.ROLLEN)}. Die Namen in „schritte“ dürfen auch die neuen sein.')
+    return text
 
 
 def _json(text):
@@ -76,18 +83,36 @@ def _json(text):
     return None
 
 
-def pruefe_plan(d, kandidaten, runden_max) -> dict:
-    """Den Plan des Managers prüfen. `kandidaten`: {Name in Kleinschrift: Agenten-Kennung}. Gibt {'antwort'} oder {'schritte', 'runden', 'begruendung'} zurück."""
+def pruefe_plan(d, kandidaten, runden_max, einstellen_max=0) -> dict:
+    """Den Plan des Managers prüfen. `kandidaten`: {Name in Kleinschrift: Agenten-Kennung}. Gibt {'antwort'} oder {'schritte', 'runden', 'begruendung', 'einstellen'} zurück.
+    Neue Mitarbeiter (`einstellen`) stehen in `schritte` als 'neu:<name in Kleinschrift>', bis der Server sie angelegt hat."""
     if not isinstance(d, dict):
         raise ValueError('plan_fehlt')
     if isinstance(d.get('antwort'), str) and d['antwort'].strip():
         return {'antwort': d['antwort'].strip()}
+    neue, neue_namen = [], {}
+    roh = d.get('einstellen') if einstellen_max else None
+    if roh is not None:
+        if not isinstance(roh, list) or len(roh) > einstellen_max:
+            raise ValueError('einstellen_ungueltig')
+        for n in roh:
+            if not isinstance(n, dict) or not isinstance(n.get('name'), str) or not 1 <= len(n['name'].strip()) <= NAME_MAX:
+                raise ValueError('einstellen_name_ungueltig')
+            name = n['name'].strip()
+            if name.lower() in kandidaten or name.lower() in neue_namen:
+                raise ValueError('name_vergeben:' + name[:40])
+            rolle = str(n.get('rolle') or 'allgemein')
+            anweisung = n.get('anweisung') or ''
+            if rolle not in coder_agent.ROLLEN or not isinstance(anweisung, str) or len(anweisung) > ANWEISUNG_MAX:
+                raise ValueError('einstellen_rolle_ungueltig:' + name[:40])
+            neue_namen[name.lower()] = 'neu:' + name.lower()
+            neue.append({'name': name, 'rolle': rolle, 'anweisung': anweisung.strip()})
     namen = d.get('schritte')
     if not isinstance(namen, list) or not 1 <= len(namen) <= kette.SCHRITTE_MAX or not all(isinstance(n, str) for n in namen):
         raise ValueError('schritte_ungueltig')
     ids = []
     for n in namen:
-        k = kandidaten.get(n.strip().lower())
+        k = kandidaten.get(n.strip().lower()) or neue_namen.get(n.strip().lower())
         if k is None:
             raise ValueError('unbekannter_agent:' + n.strip()[:40])
         if k in ids:
@@ -95,7 +120,7 @@ def pruefe_plan(d, kandidaten, runden_max) -> dict:
         ids.append(k)
     runden = d.get('runden', runden_max)
     runden = runden_max if isinstance(runden, bool) or not isinstance(runden, int) else max(0, min(runden, runden_max))
-    return {'schritte': ids, 'runden': runden, 'begruendung': str(d.get('begruendung') or '')[:300]}
+    return {'schritte': ids, 'runden': runden, 'begruendung': str(d.get('begruendung') or '')[:300], 'einstellen': neue}
 
 
 def standardplan(teilnehmer, manager, runden_max):
@@ -118,11 +143,14 @@ def bericht_frage(res, plan, namen, rest) -> str:
             f'Es sind noch {rest} weitere Kette(n) möglich.')
 
 
-def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, versuche_max=VERSUCHE_MAX, melde=None, abbruch=None, phase=None) -> dict:
+def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, versuche_max=VERSUCHE_MAX, melde=None, abbruch=None, phase=None, einstellen=None) -> dict:
     """Den Manager-Lauf ausführen. teilnehmer: alle Agenten {id: {'name', 'rolle', 'vorlage', 'weg', 'bereit'}}, auch der Manager. frage(id, text) wie in coder_kette.
-    phase(name, daten) meldet 'planung', 'ausfuehrung' (mit dem Plan) und 'auswertung'."""
+    phase(name, daten) meldet 'planung', 'ausfuehrung' (mit dem Plan) und 'auswertung'.
+    einstellen(liste) legt neue Mitarbeiter an (Agenten auf dem Modell des Managers) und gibt {Name in Kleinschrift: (Kennung, Eintrag für teilnehmer)} zurück;
+    ohne diese Funktion darf der Manager niemanden einstellen."""
     protokoll = []
     kand = {a['name'].lower(): k for k, a in teilnehmer.items() if k != manager}
+    einstellen_max = EINSTELLEN_MAX if einstellen is not None else 0
 
     def ablegen(eintrag):
         protokoll.append(eintrag)
@@ -140,7 +168,7 @@ def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, ve
             eintrag['grund'] = ','.join(str(g) for g in (out.get('gruende') or [out.get('status')])[:3])[:120]
             ablegen(eintrag)
             raise kette.Abgebrochen('fehler', eintrag['grund'])
-        eintrag['antwort'] = kette._kappe(out.get('antwort'), 3000)
+        eintrag['antwort'] = kette._kappe(out.get('antwort'), kette.ANTWORT_MAX)
         ablegen(eintrag)
         return str(out.get('antwort') or '').strip()
 
@@ -148,12 +176,26 @@ def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, ve
         if phase is not None:
             phase(name, daten)
 
+    def einstellen_ausfuehren(plan):
+        """Die Mitarbeiter, die der Manager einstellen will, anlegen und in den Schritten durch ihre Kennung ersetzen."""
+        neue = plan.get('einstellen') or []
+        if not neue or einstellen is None:
+            return plan
+        angelegt = einstellen(neue)
+        for lname, (aid, eintrag) in angelegt.items():
+            teilnehmer[aid] = eintrag
+            kand[lname] = aid
+        plan['schritte'] = [angelegt[s[4:]][0] if s.startswith('neu:') else s for s in plan['schritte']]
+        ablegen({'agent': manager, 'name': teilnehmer[manager]['name'], 'von': 'Server', 'art': 'einstellung', 'frage': '', 'status': 'ok',
+                 'antwort': 'Eingestellt: ' + ', '.join(f'{n["name"]} ({n["rolle"]})' for n in neue)})
+        return plan
+
     def planen(text):
         fehler = ''
         for i in range(2):
             antwort = mfrage(text if i == 0 else f'Dein Plan war nicht brauchbar ({fehler}). Antworte nur mit dem JSON-Block.', 'Auftrag' if i == 0 else 'Server', 'manager_plan')
             try:
-                return pruefe_plan(_json(antwort), kand, runden_max)
+                return einstellen_ausfuehren(pruefe_plan(_json(antwort), kand, runden_max, einstellen_max))
             except ValueError as exc:
                 fehler = str(exc)
         return None
@@ -166,7 +208,7 @@ def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, ve
     res, plan, versuch = None, None, 0
     try:
         melden('planung')
-        plan = planen(plan_frage(aufgabe, teilnehmer, manager, runden_max))
+        plan = planen(plan_frage(aufgabe, teilnehmer, manager, runden_max, einstellen_max))
         if plan is None:
             plan = standardplan(teilnehmer, manager, runden_max)
             if plan is None:
@@ -187,7 +229,7 @@ def lauf(manager, teilnehmer, aufgabe, frage, *, runden_max=kette.RUNDEN_MAX, ve
             if m is None or m.group(1).upper() == 'FERTIG' or rest == 0:
                 return ergebnis_von(res, antwort[m.end():].strip() if m else antwort, plan, versuch)
             try:
-                neu = pruefe_plan(_json(antwort[m.end():]), kand, runden_max)
+                neu = einstellen_ausfuehren(pruefe_plan(_json(antwort[m.end():]), kand, runden_max, einstellen_max))
             except ValueError:
                 neu = None
             if neu is None or 'antwort' in neu:

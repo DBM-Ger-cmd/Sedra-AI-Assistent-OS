@@ -34,10 +34,10 @@
       /* Lokale Modelle: die geladenen zuerst, dazu die Modelle der Rezepte des Captains. Ein nicht geladenes darf gewählt werden; der Agent antwortet erst, wenn es geladen ist. */
       const geladen = (m.lokal && m.lokal.geladen) || (S.lokalesModell ? [S.lokalesModell] : []);
       const weitere = ((m.lokal && m.lokal.rezepte) || []).filter(function (r) { return !geladen.some(function (g) { return S.gleichesModell(g, r); }); });
-      geladen.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n), route: 'lokal', model: n, geladen: true }); });
-      weitere.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n) + ' – ' + T('weg_nicht_geladen'), route: 'lokal', model: n, geladen: false }); });
+      geladen.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n), route: 'lokal', model: n, geladen: true, kurz: n }); });
+      weitere.forEach(function (n) { S.wege.push({ id: 'lokal:' + n, name: T('weg_lokal', n) + ' – ' + T('weg_nicht_geladen'), route: 'lokal', model: n, geladen: false, kurz: n }); });
       ((m.cloud && m.cloud.anbieter) || []).forEach(function (a) {
-        S.wege.push({ id: 'cloud:' + a.id, name: T('weg_cloud', a.id, a.modell), route: 'cloud', provider: a.id, model: a.modell });
+        S.wege.push({ id: 'cloud:' + a.id, name: T('weg_cloud', a.id, a.modell), route: 'cloud', provider: a.id, model: a.modell, kurz: a.id + ' · ' + a.modell });
       });
       S.vorlagen = m.rollen || [];                        /* SEDRA-Rollen (Harness-Vorlagen) zur Wahl beim Anlegen */
     } catch (e) { /* ohne Antwort bleibt die Liste leer, der Hinweis erklärt es */ }
@@ -89,7 +89,7 @@
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
         name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
         projekt: S.echt.projekt ? S.echt.projekt.id : '',          /* ohne Projekt: Agent ohne Dateikontext */
-        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage } });
+        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage, zeitlimit: o.zeitlimit } });
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -99,6 +99,12 @@
       S.sag(S.agentFehler);
       return null;
     }
+  };
+
+  /* Wie lange die IDE auf die Antwort eines Agenten wartet: sein Zeitlimit (0 = automatisch, nach der Antwortlänge) plus 30 s Luft. Cloud-Modelle brauchen oft länger. */
+  S.fristFuer = function (agent) {
+    const sekunden = (agent && agent.zeitlimit) || (60 + Math.round(((agent && agent.max_token) || 1500) / 15));
+    return (sekunden + 30) * 1000;
   };
 
   /* Einen Agenten samt Verlauf entfernen. */
@@ -154,7 +160,7 @@
     S.agentLaeuft[anId] = true;
     S.melde('chat'); S.melde('seite'); S.melde('rechts');
     try {
-      const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: { id: vonId, an: anId, weiterleiten: true, text: quelle.text, modus: S.z.agentModus === 'act' ? 'act' : 'plan' } });
+      const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: { id: vonId, an: anId, weiterleiten: true, text: quelle.text, modus: S.z.agentModus === 'act' ? 'act' : 'plan' }, frist: S.fristFuer(an) });
       antworte(zeile, r.antwort);
       if (r.antwort && r.antwort.status === 'completed') S.agentChats[vonId].push({ von: T('ag_rueckmeldung', an.name), ich: false, text: r.antwort.antwort });
     } catch (e) {
@@ -183,7 +189,7 @@
     S.melde('chat'); S.melde('seite');
     const body = { agent: id, projekt: agent.projekt || '', text: text, modus: S.z.agentModus === 'act' ? 'act' : 'plan', dateien: kontextDateien() };
     try {
-      const res = await S.ctx.api(API + 'agent', { method: 'POST', body: body });
+      const res = await S.ctx.api(API + 'agent', { method: 'POST', body: body, frist: S.fristFuer(agent) });
       antworte(zeile, res);
     } catch (e) {
       zeile.von = T('ag_hinweis');

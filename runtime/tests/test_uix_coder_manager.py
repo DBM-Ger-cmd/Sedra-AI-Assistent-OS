@@ -91,13 +91,54 @@ class ManagerTest(unittest.TestCase):
         stopp = cm.lauf('M', TEIL, 'x', Skript(M=[PLAN]), abbruch=lambda: True)
         self.assertEqual((stopp['status'], stopp['protokoll']), ('abgebrochen', []))
 
+    def test_manager_stellt_mitarbeiter_ein_und_setzt_sie_ein(self):
+        allein = {'M': TEIL['M']}
+        plan = ('```json\n{"schritte": ["Entwickler", "Kontrolle"], "runden": 1, "begruendung": "zwei neue Leute", '
+                '"einstellen": [{"name": "Entwickler", "rolle": "coder", "anweisung": "Schreibe sauberes HTML"}, {"name": "Kontrolle", "rolle": "pruefer"}]}\n```')
+        f = Skript(M=[plan, 'ENTSCHEIDUNG: FERTIG\nBeide haben geliefert.'], E=['<html>fertig</html>'], K=['Passt. URTEIL: ÜBERNEHMEN'])
+        eingestellt = []
+
+        def einstellen(neue):
+            eingestellt.extend(neue)
+            return {'entwickler': ('E', {'name': 'Entwickler', 'rolle': 'coder', 'vorlage': '', 'weg': 'Cloud x', 'bereit': True}),
+                    'kontrolle': ('K', {'name': 'Kontrolle', 'rolle': 'pruefer', 'vorlage': '', 'weg': 'Cloud x', 'bereit': True})}
+        out = cm.lauf('M', allein, 'Baue eine Seite', f, einstellen=einstellen)
+        self.assertEqual((out['status'], out['urteil'], out['zusammenfassung']), ('fertig', 'uebernehmen', 'Beide haben geliefert.'))
+        self.assertEqual([g[0] for g in f.gefragt], ['M', 'E', 'K', 'M'])
+        self.assertEqual([(n['name'], n['rolle'], n['anweisung']) for n in eingestellt], [('Entwickler', 'coder', 'Schreibe sauberes HTML'), ('Kontrolle', 'pruefer', '')])
+        self.assertIn('stellst du Mitarbeiter ein', f.gefragt[0][1])
+        self.assertIn('(noch keine; du darfst Mitarbeiter einstellen)', f.gefragt[0][1])
+        self.assertEqual([e['art'] for e in out['protokoll']], ['manager_plan', 'einstellung', 'schritt', 'schritt', 'manager_bericht'])
+        self.assertIn('Eingestellt: Entwickler (coder), Kontrolle (pruefer)', out['protokoll'][1]['antwort'])
+
+    def test_ohne_einstellen_funktion_kein_einstellen(self):
+        plan = '{"schritte": ["Neuling"], "einstellen": [{"name": "Neuling", "rolle": "coder"}]}'
+        out = cm.lauf('M', {'M': TEIL['M']}, 'x', Skript(M=[plan, plan]))
+        self.assertEqual((out['status'], out['grund']), ('fehler', 'plan_ungueltig'))
+        self.assertNotIn('stellst du Mitarbeiter ein', cm.plan_frage('x', {'M': TEIL['M']}, 'M', 2), 'ohne Einstell-Funktion fragt der Manager nicht danach')
+
+    def test_einstellen_pruefen(self):
+        kand = {'planer': 'P'}
+        gut = {'schritte': ['Neu'], 'einstellen': [{'name': 'Neu', 'rolle': 'coder'}]}
+        self.assertEqual(cm.pruefe_plan(gut, kand, 2, 3)['schritte'], ['neu:neu'])
+        self.assertEqual(cm.pruefe_plan(gut, kand, 2, 3)['einstellen'], [{'name': 'Neu', 'rolle': 'coder', 'anweisung': ''}])
+        for bad in ({'einstellen': [{'name': 'Planer', 'rolle': 'coder'}]},                      # Name schon vergeben
+                    {'einstellen': [{'name': 'Neu', 'rolle': 'koenig'}]},
+                    {'einstellen': [{'name': 'Neu', 'rolle': 'coder', 'anweisung': 'x' * 601}]},
+                    {'einstellen': [{'name': ''}]}, {'einstellen': 'x'},
+                    {'einstellen': [{'name': 'A'}, {'name': 'B'}, {'name': 'C'}, {'name': 'D'}]},
+                    {'einstellen': [{'name': 'Neu'}, {'name': 'neu'}]}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                cm.pruefe_plan({**gut, **bad}, kand, 2, 3)
+        with self.assertRaises(ValueError):
+            cm.pruefe_plan(gut, kand, 2, 0)          # Einstellen nicht erlaubt: der Schritt „Neu“ ist unbekannt
+
     def test_start_und_plan_pruefen(self):
         self.assertEqual(cm.pruefe_start({'manager': 'M', 'aufgabe': ' x ', 'runden': 1}, TEIL), {'manager': 'M', 'aufgabe': 'x', 'runden': 1})
         for bad in ({'manager': 'Z'}, {'manager': 7}, {'aufgabe': ''}, {'aufgabe': 'x' * 3001}, {'runden': 9}, {'runden': True}):
             with self.assertRaises(ValueError, msg=str(bad)):
                 cm.pruefe_start({'manager': 'M', 'aufgabe': 'x', **bad}, TEIL)
-        with self.assertRaises(ValueError):
-            cm.pruefe_start({'manager': 'M', 'aufgabe': 'x'}, {'M': TEIL['M']})
+        self.assertEqual(cm.pruefe_start({'manager': 'M', 'aufgabe': 'x'}, {'M': TEIL['M']})['manager'], 'M', 'ein Manager darf allein starten und Mitarbeiter einstellen')
         kand = {'planer': 'P', 'coder': 'C'}
         self.assertEqual(cm.pruefe_plan({'schritte': ['planer', 'Coder'], 'runden': 9}, kand, 2)['runden'], 2)
         for bad in ({'schritte': []}, {'schritte': ['Planer', 'planer']}, {'schritte': ['Z']}, {'schritte': 'P'}, {'schritte': ['Planer'] * 6}, None, {}):

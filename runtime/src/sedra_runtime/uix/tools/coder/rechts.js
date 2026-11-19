@@ -94,7 +94,7 @@
       [['dt_modell', weg ? weg.name : (echter.model || echter.route)], ['dt_weg', echter.route === 'lokal' ? T('dt_lokal') : T('dt_cloud', echter.provider)],
         ['dt_projekt', echter.projekt || T('dt_ohne_projekt')], ['ag_vorlage', ((S.vorlagen || []).filter(function (v) { return v.id === echter.vorlage; })[0] || {}).name || T('ag_vorlage_keine')],
         ['ag_rolle', T('ro_' + (echter.rolle || 'allgemein'))],
-        ['ag_temperatur', String(echter.temperatur)], ['ag_laenge', String(echter.max_token) + ' Token'],
+        ['ag_zeitlimit', echter.zeitlimit ? T('zl_min', echter.zeitlimit / 60) : T('zl_auto')], ['ag_temperatur', String(echter.temperatur)], ['ag_laenge', String(echter.max_token) + ' Token'],
         ['dt_nachrichten', String((S.agentChats[echter.id] || []).length)]].forEach(function (p) {
         k.appendChild(el('div', { class: 'eigenschaft' }, [el('span', { text: T(p[0]) }), el('span', { text: p[1] })]));
       });

@@ -10,7 +10,8 @@ import re
 
 from . import coder_lesen
 
-TEXT_MAX = 4000
+TEXT_MAX = 12000               # eine Frage oder Antwort: ganze Dateien gehen zwischen Agenten hin und her (früher 4000 schnitt Code ab)
+VERLAUF_GESAMT = 24000        # so viel Verlauf geht höchstens mit; die ältesten Beiträge fallen zuerst weg
 DATEIEN_MAX = 5
 DATEI_ZEICHEN = 6000
 GESAMT_ZEICHEN = 16000
@@ -28,9 +29,11 @@ MODUS_HINWEIS = {
     'act': 'Modus Act: den Vorschlag direkt ausarbeiten (Codeblöcke), weiterhin ohne etwas zu speichern.',
 }
 # Rollen nach dem Vorbild der drei Rollen in Hermes (Planer, Coder, Prüfer, Rückblick); jeder Agent hat eine, dazu eine eigene Anweisung
-ROLLEN = ('allgemein', 'planer', 'coder', 'pruefer', 'rueckblick')
+ROLLEN = ('allgemein', 'manager', 'planer', 'coder', 'pruefer', 'rueckblick')
 ROLLEN_HINWEIS = {
     'allgemein': '',
+    'manager': 'Rolle Manager: du koordinierst die anderen Agenten. Du planst, wer was in welcher Reihenfolge übernimmt, stellst bei Bedarf Mitarbeiter ein, wertest ihre '
+               'Ergebnisse aus und fasst für den Captain zusammen. Du schreibst selbst keinen Code.',
     'planer': 'Rolle Planer: zerlege die Aufgabe in kleine, prüfbare Schritte und schreibe keinen fertigen Code.',
     'coder': 'Rolle Coder: setze genau einen Schritt um (Codeblöcke mit Dateiname) und begründe kurz.',
     'pruefer': 'Rolle Prüfer: lies, prüfe und urteile mit Belegen; ändere nichts, schlage nur Korrekturen vor.',
@@ -46,8 +49,8 @@ ROLLEN_VORGABEN = {
     'desktop-designer': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 3000},
     'n8n-workflow-manager': {'rolle': 'coder', 'temperatur': 0.3, 'max_token': 1500},
     'prozessmodellierer': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
-    'manager': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
-    'vorarbeiter': {'rolle': 'planer', 'temperatur': 0.3, 'max_token': 1500},
+    'manager': {'rolle': 'manager', 'temperatur': 0.3, 'max_token': 1500},
+    'vorarbeiter': {'rolle': 'manager', 'temperatur': 0.3, 'max_token': 1500},
     'rueckblick': {'rolle': 'rueckblick', 'temperatur': 0.3, 'max_token': 1500},
     'masterchat': {'rolle': 'allgemein', 'temperatur': 0.3, 'max_token': 1500},
 }
@@ -55,7 +58,9 @@ ROLLEN_VORGABEN = {
 UNABHAENGIG_VON = {'pruefer': ('bauagent', 'modellierer', 'desktop-designer', 'n8n-workflow-manager')}
 ANWEISUNG_MAX = 1500
 TEMPERATUR = (0.0, 1.0)
-TOKEN = (200, 3000)
+TOKEN = (200, 8000)          # lange Antworten (ganze Dateien) brauchen viele Token; das Zeitlimit wächst mit
+ZEITLIMIT_MAX = 1800          # Sekunden; 0 heißt automatisch (60 s plus Antwortlänge/15, mindestens die Einstellung des Anbieters)
+ZEITLIMIT_MIN = 30
 
 
 def modell_gleich(a, b) -> bool:
@@ -80,10 +85,13 @@ def optionen(payload) -> dict:
         raise ValueError('invalid_temperature')
     if isinstance(token, bool) or not isinstance(token, int) or not TOKEN[0] <= token <= TOKEN[1]:
         raise ValueError('invalid_tokens')
+    zeit = payload.get('zeitlimit', 0)
+    if isinstance(zeit, bool) or not isinstance(zeit, int) or not (zeit == 0 or ZEITLIMIT_MIN <= zeit <= ZEITLIMIT_MAX):
+        raise ValueError('invalid_timeout')
     vorlage = payload.get('vorlage') or ''
     if not isinstance(vorlage, str) or (vorlage and not VORLAGE_ID.fullmatch(vorlage)):
         raise ValueError('invalid_template')
-    return {'rolle': rolle, 'anweisung': anweisung.strip(), 'temperatur': float(temp), 'max_token': token, 'vorlage': vorlage}
+    return {'rolle': rolle, 'anweisung': anweisung.strip(), 'temperatur': float(temp), 'max_token': token, 'vorlage': vorlage, 'zeitlimit': zeit}
 
 
 def rollentext(vorlage: dict, text: str) -> str:
@@ -125,6 +133,8 @@ def pruefe(payload) -> dict:
         if not isinstance(h, dict) or h.get('role') not in ('user', 'assistant') or not isinstance(h.get('content'), str):
             raise ValueError('invalid_history')
         turns.append({'role': h['role'], 'content': h['content'][:TEXT_MAX]})
+    while len(turns) > 1 and sum(len(h['content']) for h in turns) > VERLAUF_GESAMT:
+        turns.pop(0)
     return {'projekt': projekt, 'text': text, 'route': route, 'modus': modus, 'provider': anbieter, 'model': modell,
             'dateien': list(dict.fromkeys(dateien)), 'history': turns, **optionen(payload)}
 

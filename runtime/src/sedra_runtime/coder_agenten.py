@@ -121,7 +121,7 @@ def aendern(z: dict, aid, payload) -> dict:
     a = finde(z, aid)
     if a is None:
         raise ValueError('invalid_agent')
-    a.update(pruefe_neu({**{k: a[k] for k in ('name', 'route', 'provider', 'model', 'projekt', 'rolle', 'anweisung', 'temperatur', 'max_token', 'vorlage')}, **(payload or {})}))
+    a.update(pruefe_neu({**{k: a[k] for k in ('name', 'route', 'provider', 'model', 'projekt', 'rolle', 'anweisung', 'temperatur', 'max_token', 'vorlage', 'zeitlimit')}, **(payload or {})}))
     return z
 
 
@@ -159,5 +159,5 @@ def sicht(z: dict) -> list:
     """Was die Oberfläche zeigt: Name, Weg, Modell, Projekt und Verlauf, ohne Schlüssel."""
     return [{'id': a['id'], 'name': a['name'], 'route': a['route'], 'provider': a['provider'], 'model': a['model'],
              'projekt': a['projekt'], 'verlauf': a['verlauf'], 'rolle': a['rolle'], 'anweisung': a['anweisung'],
-             'temperatur': a['temperatur'], 'max_token': a['max_token'], 'vorlage': a['vorlage'],
+             'temperatur': a['temperatur'], 'max_token': a['max_token'], 'vorlage': a['vorlage'], 'zeitlimit': a['zeitlimit'],
              'post': len(a.get('post') or [])} for a in z['agenten']]
