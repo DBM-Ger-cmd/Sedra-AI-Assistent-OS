@@ -86,6 +86,36 @@ class AgentenTest(unittest.TestCase):
         p['vorlage_text'] = text
         self.assertIn('Du prüfst.', coder_agent.nachrichten(p, '')[0]['content'])
 
+    def test_optionen_token_sparen(self):
+        a = ca.pruefe_neu({'route': 'lokal', 'kontext_token': 6000, 'denken': 'aus'})
+        self.assertEqual((a['kontext_token'], a['denken']), (6000, 'aus'))
+        std = ca.pruefe_neu({'route': 'lokal'})
+        self.assertEqual((std['kontext_token'], std['denken']), (0, 'standard'))
+        for bad in ({'kontext_token': 1999}, {'kontext_token': 64001}, {'denken': 'viel'}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                ca.pruefe_neu({'route': 'lokal', **bad})
+        z, neu = ca.anlegen(ca.bereinige({}), a)
+        self.assertEqual((ca.sicht(z)[0]['kontext_token'], ca.sicht(z)[0]['denken']), (6000, 'aus'))
+        alt = ca.bereinige({'agenten': [{'id': 'CA-0000AAAA', 'route': 'lokal'}]})['agenten'][0]
+        self.assertEqual((alt['kontext_token'], alt['denken']), (0, 'standard'), 'ältere gespeicherte Agenten bekommen die Standardwerte')
+
+    def test_optionen_slot_und_zusammenfassung_gespeichert(self):
+        a = ca.pruefe_neu({'route': 'lokal', 'slot': 2})
+        self.assertEqual(a['slot'], 2)
+        self.assertEqual(ca.pruefe_neu({'route': 'lokal'})['slot'], -1)
+        with self.assertRaises(ValueError):
+            ca.pruefe_neu({'route': 'lokal', 'slot': 99})
+        z, neu = ca.anlegen(ca.bereinige({}), a)
+        z = ca.verlauf_anhaengen(z, neu['id'], 'f1', 'a1')
+        z = ca.verlauf_anhaengen(z, neu['id'], 'f2', 'a2')
+        zu = ca.finde(z, neu['id'])['verlauf'][:2]
+        self.assertTrue(ca.verdichten_anwenden(z, neu['id'], zu, '- Kurz: f1/a1'))
+        s = ca.sicht(z)[0]
+        self.assertEqual((s['zusammenfassung'], len(s['verlauf']), s['slot']), ('- Kurz: f1/a1', 2, 2))
+        self.assertFalse(ca.verdichten_anwenden(z, neu['id'], zu, 'zweites Mal'), 'die Beiträge stehen nicht mehr am Anfang: nichts wird ersetzt')
+        alt = ca.bereinige({'agenten': [{'id': 'CA-0000AAAA', 'route': 'lokal'}]})['agenten'][0]
+        self.assertEqual((alt['slot'], alt['zusammenfassung']), (-1, ''), 'ältere gespeicherte Agenten bekommen die Standardwerte')
+
     def test_rolle_manager(self):
         from sedra_runtime import coder_agent
         a = ca.pruefe_neu({'route': 'cloud', 'provider': 'nvidia', 'model': 'm', 'rolle': 'manager'})

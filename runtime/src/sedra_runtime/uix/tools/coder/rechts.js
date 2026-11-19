@@ -94,6 +94,7 @@
       [['dt_modell', weg ? weg.name : (echter.model || echter.route)], ['dt_weg', echter.route === 'lokal' ? T('dt_lokal') : T('dt_cloud', echter.provider)],
         ['dt_projekt', echter.projekt || T('dt_ohne_projekt')], ['ag_vorlage', ((S.vorlagen || []).filter(function (v) { return v.id === echter.vorlage; })[0] || {}).name || T('ag_vorlage_keine')],
         ['ag_rolle', T('ro_' + (echter.rolle || 'allgemein'))],
+        ['ag_slot', echter.slot >= 0 ? T('sl_nr', echter.slot) : T('sl_auto')], ['ag_kontext', echter.kontext_token ? Number(echter.kontext_token).toLocaleString('de-DE') + ' Token' : T('kb_auto')], ['ag_denken', T(echter.denken === 'aus' ? 'dk_aus' : 'dk_standard')],
         ['ag_zeitlimit', echter.zeitlimit ? T('zl_min', echter.zeitlimit / 60) : T('zl_auto')], ['ag_temperatur', String(echter.temperatur)], ['ag_laenge', String(echter.max_token) + ' Token'],
         ['dt_nachrichten', String((S.agentChats[echter.id] || []).length)]].forEach(function (p) {
         k.appendChild(el('div', { class: 'eigenschaft' }, [el('span', { text: T(p[0]) }), el('span', { text: p[1] })]));
@@ -107,6 +108,7 @@
         k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_austausch') }), ziel,
           el('button', { class: 'knopf', type: 'button', data: { fid: 'dt:weiter' }, on: { click: function () { S.leiteWeiter(echter.id, ziel.value); } } }, [T('ag_weiterleiten')])]));
       } else k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_kein_zweiter') })]));
+      if (echter.zusammenfassung) k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_zusammenfassung') }), el('div', { text: echter.zusammenfassung })]));
       if (echter.anweisung) k.appendChild(el('div', { class: 'feld-rand' }, [el('span', { class: 'zeile-neben', text: T('ag_anweisung_platz') }), el('div', { text: echter.anweisung })]));
       k.appendChild(el('div', { class: 'feld-rand' }, [
         el('button', { class: 'knopf still', type: 'button', data: { fid: 'dt:entfernen' }, on: { click: function () { S.entferneAgent(echter.id); } } }, [T('ag_entfernen')])

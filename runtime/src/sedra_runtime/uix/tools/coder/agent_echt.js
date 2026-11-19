@@ -12,6 +12,8 @@
   S.wegGewaehlt = null;
   S.wegeGeladen = false;
   S.vorlagen = [];          /* [{ id, name, beschreibung, vorgabe, empfohlen: { rezept, modell } }] SEDRA-Rollen */
+  S.slots = 1;              /* so viele Plätze (Slots) hat das geladene lokale Modell */
+  S.politik = {};           /* Vorgaben der token_policy.yaml je Rolle: { denken, max_token, cap, aktiv } */
   S.lokalesModell = '';     /* Name des geladenen lokalen Modells */
 
   /* Sind zwei Modellnamen dasselbe Modell? Groß/klein und ein Ordnerteil davor (google/…) zählen nicht. */
@@ -39,7 +41,9 @@
       ((m.cloud && m.cloud.anbieter) || []).forEach(function (a) {
         S.wege.push({ id: 'cloud:' + a.id, name: T('weg_cloud', a.id, a.modell), route: 'cloud', provider: a.id, model: a.modell, kurz: a.id + ' · ' + a.modell });
       });
-      S.vorlagen = m.rollen || [];                        /* SEDRA-Rollen (Harness-Vorlagen) zur Wahl beim Anlegen */
+      S.vorlagen = m.rollen || [];
+      S.slots = (m.lokal && m.lokal.slots) || 1;
+      S.politik = m.politik || {};                        /* SEDRA-Rollen (Harness-Vorlagen) zur Wahl beim Anlegen */
     } catch (e) { /* ohne Antwort bleibt die Liste leer, der Hinweis erklärt es */ }
     S.wegeGeladen = true;
     if (!S.wege.some(function (w) { return w.id === S.wegGewaehlt; })) S.wegGewaehlt = S.wege.length ? S.wege[0].id : null;
@@ -64,7 +68,10 @@
     try {
       const r = await S.ctx.api(API + 'agenten');
       S.eigeneAgenten = (r.agenten || []).map(function (a) {
-        if (!S.agentChats[a.id]) S.agentChats[a.id] = a.verlauf.map(function (h) { return { von: h.role === 'user' ? T('ch_ich') : a.name, ich: h.role === 'user', text: h.content }; });
+        if (!S.agentChats[a.id]) {
+          S.agentChats[a.id] = a.verlauf.map(function (h) { return { von: h.role === 'user' ? T('ch_ich') : a.name, ich: h.role === 'user', text: h.content }; });
+          if (a.zusammenfassung) S.agentChats[a.id].unshift({ von: T('ag_zusammenfassung'), ich: false, text: a.zusammenfassung });          /* der verdichtete frühere Verlauf steht vorn */
+        }
         return a;
       });
       if (S.agentWahl && !S.eigeneAgenten.some(function (a) { return a.id === S.agentWahl; })) S.agentWahl = null;
@@ -89,7 +96,7 @@
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
         name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
         projekt: S.echt.projekt ? S.echt.projekt.id : '',          /* ohne Projekt: Agent ohne Dateikontext */
-        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage, zeitlimit: o.zeitlimit } });
+        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage, zeitlimit: o.zeitlimit, kontext_token: o.kontext_token, denken: o.denken, slot: o.slot } });
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -140,7 +147,7 @@
     const aus = (res.ausgelassen || []).length ? ' ' + T('ag_ausgelassen', res.ausgelassen.map(function (a) { return a.pfad + ' (' + T('ag_grund_' + a.grund) + ')'; }).join(', ')) : '';
     if (res.status === 'completed') {
       zeile.text = res.antwort;
-      zeile.von = (res.modell || '?') + ' · ' + info + aus;
+      zeile.von = (res.modell || '?') + ' · ' + info + (res.token ? ' · ' + T('ag_token', Number(res.token.geschaetzt).toLocaleString('de-DE')) + ((res.token.gekuerzt || []).length ? ' (' + T('ag_gekuerzt') + ')' : '') : '') + (res.eskaliert ? ' · ' + T('ag_eskaliert', res.eskaliert.auf) : '') + aus;
     } else { zeile.text = grundText(res); zeile.von = T('ag_hinweis') + aus; }
   }
 

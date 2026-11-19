@@ -48,6 +48,80 @@ class Rein(unittest.TestCase):
         self.assertTrue(p["history"][-1]["content"].startswith("7"), "die neuesten Beiträge bleiben")
         self.assertLess(len(p["history"]), 8)
 
+    def gespraech(self, paare, laenge):
+        return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"{i}" * laenge} for i in range(paare * 2)]
+
+    def test_budget_haelt_die_anfrage_klein_und_die_frage_bleibt_ganz(self):
+        h = ca.harness_kontext
+        p = ca.pruefe(self.gut(dateien=[], history=self.gespraech(4, 2400), kontext_token=2000, max_token=600))
+        nachrichten, belegt, aus, info = ca.vorbereiten(p, lambda pf: {})
+        self.assertLessEqual(info["geschaetzt"], 2000 - 600 + 1, "Eingabe plus Platz für die Antwort bleibt im Budget")
+        self.assertEqual(nachrichten[-1]["content"], p["text"], "die aktuelle Frage wird nie gekürzt")
+        self.assertEqual(nachrichten[0]["role"], "system")
+        self.assertIn("verlauf_weg", info["gekuerzt"])
+        rollen = [m["role"] for m in nachrichten[1:]]
+        self.assertTrue(all(a != b for a, b in zip(rollen, rollen[1:])), "der Wechsel Nutzer/Antwort bleibt: " + str(rollen))
+        self.assertEqual(rollen[0], "user")
+
+    def test_budget_kuerzt_erst_aeltere_beitraege_dann_laesst_es_paare_weg(self):
+        h = ca.harness_kontext
+        p = ca.pruefe(self.gut(dateien=[], history=self.gespraech(4, 2000), kontext_token=3800, max_token=600))
+        nachrichten, _b, _a, info = ca.vorbereiten(p, lambda pf: {})
+        self.assertIn("verlauf", info["gekuerzt"])
+        self.assertTrue(any(h.MARKE in m["content"] for m in nachrichten), "gekürzte Stellen sind markiert")
+        self.assertEqual(len(nachrichten[-4]["content"]), 2000 if len(nachrichten) >= 6 else len(nachrichten[-4]["content"]), "die letzten Beiträge bleiben ganz")
+
+    def test_kleiner_verlauf_bleibt_unveraendert(self):
+        p = ca.pruefe(self.gut(dateien=[], history=self.gespraech(1, 50)))
+        nachrichten, _b, _a, info = ca.vorbereiten(p, lambda pf: {})
+        self.assertEqual((info["gekuerzt"], len(nachrichten)), ([], 4))
+        self.assertEqual(info["budget"], ca.KONTEXT_AUTO)
+
+    def test_dateien_nur_so_gross_wie_platz_ist(self):
+        gross = {"inhalt": "z" * 5000, "binary": False}
+        p = ca.pruefe(self.gut(dateien=["a.py", "b.py", "c.py"], kontext_token=2000, max_token=600))
+        nachrichten, belegt, aus, info = ca.vorbereiten(p, lambda pf: gross)
+        self.assertIn("dateien", info["gekuerzt"])
+        self.assertLess(sum(b["zeichen"] for b in belegt), 5000 * 3)
+        self.assertLessEqual(info["geschaetzt"], 2000 - 600 + 200)
+        p2 = ca.pruefe(self.gut(dateien=["a.py"], kontext_token=48000))
+        _n, belegt2, _a2, info2 = ca.vorbereiten(p2, lambda pf: gross)
+        self.assertEqual((belegt2[0]["zeichen"], info2["gekuerzt"]), (5000, []), "mit Platz kommt die Datei ganz mit")
+
+    def test_stabile_teile_stehen_vorn_der_modus_dahinter(self):
+        a = ca.nachrichten(ca.pruefe(self.gut(modus="plan", rolle="coder", anweisung="Nur Python")), "")[0]["content"]
+        b = ca.nachrichten(ca.pruefe(self.gut(modus="act", rolle="coder", anweisung="Nur Python")), "")[0]["content"]
+        gemeinsam = 0
+        while gemeinsam < min(len(a), len(b)) and a[gemeinsam] == b[gemeinsam]:
+            gemeinsam += 1
+        self.assertIn("Nur Python", a[:gemeinsam], "Grundtext, Rolle und Anweisung stehen vor dem Unterschied: der Prompt-Cache bleibt beim Wechsel Plan/Act erhalten")
+        self.assertIn("Modus Plan", a[gemeinsam - 6:])
+
+    def test_optionen_kontextbudget_und_denken(self):
+        for bad in ({"kontext_token": 100}, {"kontext_token": 64001}, {"kontext_token": True}, {"kontext_token": "6000"}, {"denken": "ein"}, {"denken": None}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                ca.pruefe(self.gut(**bad))
+        self.assertEqual(ca.pruefe(self.gut(kontext_token=6000, denken="aus"))["denken"], "aus")
+        self.assertEqual(ca.pruefe(self.gut())["kontext_token"], 0)
+
+    def test_optionen_slot_und_zusammenfassung(self):
+        for bad in ({"slot": -2}, {"slot": 16}, {"slot": True}, {"slot": "1"}, {"zusammenfassung": "x" * 2001}, {"zusammenfassung": 5}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                ca.pruefe(self.gut(**bad))
+        p = ca.pruefe(self.gut(slot=2, zusammenfassung="  - Aufgabe: Seite bauen  "))
+        self.assertEqual((p["slot"], p["zusammenfassung"]), (2, "- Aufgabe: Seite bauen"))
+        self.assertEqual(ca.pruefe(self.gut())["slot"], -1, "Standard: der Server wählt den Platz")
+        system = ca.nachrichten(p, "")[0]["content"]
+        self.assertIn("Bisheriger Verlauf (Zusammenfassung", system)
+        self.assertLess(system.index("Aufgabe: Seite bauen"), system.index("Modus Plan"), "die Zusammenfassung steht vor dem wechselnden Modus: der Cache bleibt")
+
+    def test_fenster_des_modells_begrenzt_das_budget(self):
+        p = ca.pruefe(self.gut(dateien=[], kontext_token=48000, history=self.gespraech(4, 2000)))
+        p["fenster"] = 3000
+        _n, _b, _a, info = ca.vorbereiten(p, lambda pf: {})
+        self.assertEqual(info["budget"], 3000)
+        self.assertLessEqual(info["geschaetzt"], 3000 - p["max_token"] + 1)
+
     def test_kontext_sperrliste_binaer_gross_kuerzung(self):
         daten = {"a.py": {"inhalt": "x" * 9000}, "b.bin": {"binary": True}, "c.txt": {"too_large": True}, "d.md": {"inhalt": "hallo"}}
 
@@ -83,7 +157,7 @@ class Rein(unittest.TestCase):
             {"id": "aus", "enabled": False, "status": "aus", "default_model": "m3"}]}
         out = ca.modelle(view, [{"identifier": "qwen"}])
         self.assertEqual(out["cloud"]["anbieter"], [{"id": "nvidia", "modell": "m1"}])
-        self.assertEqual(out["lokal"], {"bereit": True, "modell": "qwen", "geladen": ["qwen"]})
+        self.assertEqual(out["lokal"], {"bereit": True, "modell": "qwen", "geladen": ["qwen"], "slots": 1})
         self.assertNotIn("gespeichert", json.dumps(out))
         self.assertEqual(ca.modelle({"enabled": False, "providers": view["providers"]}, [])["cloud"], {"an": False, "anbieter": []})
         self.assertFalse(ca.modelle(view, [])["lokal"]["bereit"])
@@ -106,6 +180,7 @@ class Hub(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.hub = UIXHub(Path(self.tmp.name) / "project", ARCH)
         self.addCleanup(self.hub.close)
+        self.addCleanup(self.hub.coder_verdichten_warten)          # läuft vor close: eine Verdichtung im Hintergrund soll fertig sein
         self.pid = self.hub.new_project({"name": "Agent"})["project_id"]
         ws = self.hub.runtime.filesystem_tool._resolve(self.hub.projects.get(self.pid)["workspace_path"])
         (ws / "main.py").write_text("GEHEIME_FRAGE = 1\nprint(GEHEIME_FRAGE)\n", encoding="utf-8")
@@ -171,6 +246,153 @@ class Hub(unittest.TestCase):
         out = self.frage(route="cloud", provider="nvidia", model="m1")
         self.assertEqual((out["status"], out["gruende"]), ("blocked", ["SG_PERSONAL_CLOUD"]))
         self.assertNotIn("antwort", out)
+
+    def test_denken_aus_und_token_info_in_der_antwort(self):
+        ctl = self.modell_da("kurz")
+        out = self.frage(dateien=[], denken="aus")
+        self.assertEqual(ctl.gesehen[-1]["reasoning_effort"], "none", "Denken aus: wie in der Harness reasoning_effort none")
+        self.assertEqual(set(out["token"]), {"geschaetzt", "budget", "gekuerzt"})
+        self.assertGreater(out["token"]["geschaetzt"], 0)
+        self.frage(dateien=[])
+        self.assertNotIn("reasoning_effort", ctl.gesehen[-1], "Standard: das Modell denkt selbst, nichts wird gesetzt")
+
+    def test_agent_mit_kleinem_budget_kuerzt_seinen_verlauf(self):
+        ctl = self.modell_da("A" * 3000)
+        a = self.agent(kontext_token=2000, max_token=600, denken="aus")
+        self.assertEqual((a["kontext_token"], a["denken"]), (2000, "aus"))
+        for i in range(5):
+            out = self.hub.coder_agent({"agent": a["id"], "text": f"Frage {i}", "dateien": []})
+        self.assertLessEqual(out["token"]["geschaetzt"], 2000 - 600 + 1)
+        self.assertEqual(out["token"]["budget"], 2000)
+        self.assertEqual(ctl.gesehen[-1]["reasoning_effort"], "none")
+        self.assertTrue(out["token"]["gekuerzt"], "nach ein paar langen Antworten wird der Verlauf gekürzt")
+
+    def modell_mit_slots(self, slots, fenster=None, antworten=None):
+        class Server:
+            def loaded_models(self_):
+                return [{"identifier": "test-modell", "slots": slots, **({"contextLength": fenster} if fenster else {})}]
+
+        class Folge:
+            def __init__(self_):
+                self_.gesehen = []
+
+            def execute(self_, mission, request):
+                self_.gesehen.append(request)
+                text = antworten(request) if antworten else "Antwort"
+                return {"status": "completed", "model_result": {"content": text}}
+        self.rt.llama_server = Server()
+        self.rt.control = Folge()
+        return self.rt.control
+
+    def test_fester_slot_nur_wenn_der_server_ihn_hat(self):
+        ctl = self.modell_mit_slots(3)
+        a = self.agent(slot=2)
+        out = self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertEqual((ctl.gesehen[-1]["id_slot"], out["slot"]), (2, 2), "fester Platz: der Verlauf-Cache dieses Agenten bleibt erhalten")
+        b = self.agent(slot=5)
+        self.hub.coder_agent({"agent": b["id"], "text": "hi", "dateien": []})
+        self.assertNotIn("id_slot", ctl.gesehen[-1], "den Platz 5 gibt es auf diesem Server nicht: nichts senden, der Server wählt")
+        c = self.agent()
+        self.hub.coder_agent({"agent": c["id"], "text": "hi", "dateien": []})
+        self.assertNotIn("id_slot", ctl.gesehen[-1], "Standard: automatisch")
+        self.assertEqual(self.hub.coder_modelle()["lokal"]["slots"], 3)
+
+    def test_mitarbeiter_bekommen_plaetze_wie_im_pool(self):
+        self.modell_mit_slots(3, antworten=lambda r: "x")
+        m = self.agent(name="Chef", route="lokal", model="test-modell")
+        plan = ('{"schritte": ["A", "B", "C"], "runden": 0, "einstellen": [{"name": "A", "rolle": "coder"}, {"name": "B", "rolle": "pruefer"}, {"name": "C", "rolle": "planer"}]}')
+        self.rt.control.execute = lambda mission, request: {"status": "completed", "model_result": {"content": plan if "Auftrag des Captains" in str(request["messages"][-1]["content"]) else "ok URTEIL: ÜBERNEHMEN"}}
+        self.kette_warten(self.hub.coder_ketten_neu({"manager": m["id"], "aufgabe": "x", "runden": 0})["kette"]["id"])
+        agenten = {a["name"]: a for a in self.hub.coder_agenten_lesen()["agenten"]}
+        self.assertEqual([agenten[n]["slot"] for n in ("A", "B", "C")], [1, 2, 1], "der Manager hat Platz 0, die Mitarbeiter 1, 2, 1 …")
+
+    def test_abgeschnittene_antwort_wird_einmal_mit_groesserem_budget_wiederholt(self):
+        folge = iter(["```html\n<p>halb", "```html\n<p>ganz</p>\n```"])
+        ctl = self.modell_mit_slots(1, antworten=lambda r: next(folge))
+        a = self.agent(max_token=1500, rolle="coder")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "Baue", "dateien": []})
+        self.assertEqual(out["antwort"], "```html\n<p>ganz</p>\n```")
+        self.assertEqual(out["eskaliert"], {"von": 1500, "auf": 3000}, "token_policy.escalate: Faktor 2, einmal")
+        self.assertEqual([r["max_tokens"] for r in ctl.gesehen], [1500, 3000])
+        verlauf = self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"]
+        self.assertEqual(verlauf[-1]["content"], "```html\n<p>ganz</p>\n```", "gemerkt wird die vollständige Antwort")
+
+    def test_keine_eskalation_bei_vollstaendiger_antwort_und_nicht_zweimal(self):
+        ctl = self.modell_mit_slots(1, antworten=lambda r: "```py\nx=1\n```")
+        a = self.agent(rolle="coder")
+        self.hub.coder_agent({"agent": a["id"], "text": "Baue", "dateien": []})
+        self.assertEqual(len(ctl.gesehen), 1)
+        ctl2 = self.modell_mit_slots(1, antworten=lambda r: "```py\nimmer offen")
+        b = self.agent(rolle="coder")
+        out = self.hub.coder_agent({"agent": b["id"], "text": "Baue", "dateien": []})
+        self.assertEqual(len(ctl2.gesehen), 2, "höchstens eine zweite Frage")
+        self.assertEqual(out["eskaliert"]["auf"], 3000)
+
+    def test_politik_je_rolle_in_modelle_und_wirkt_nur_wenn_eingeschaltet(self):
+        politik = self.hub.coder_modelle()["politik"]
+        self.assertEqual(politik["coder"]["max_token"], 6144)
+        self.assertEqual((politik["rueckblick"]["denken"], politik["pruefer"]["denken"]), ("aus", "standard"), "documentation: none; verifier: das Modell denkt selbst")
+        self.assertEqual(politik["manager"]["cap"], 12288, "foreman")
+        self.assertFalse(politik["coder"]["aktiv"], "in der ausgelieferten Konfiguration ist die Politik aus")
+        ctl = self.modell_mit_slots(1)
+        a = self.agent(rolle="rueckblick", max_token=1500)
+        self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertNotIn("reasoning_effort", ctl.gesehen[-1], "Politik aus: die Einstellung des Agenten gilt")
+        self.rt.token_policy.config.enabled = True
+        try:
+            self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+            self.assertEqual(ctl.gesehen[-1]["reasoning_effort"], "none", "Politik an: Rückblick = documentation denkt nicht")
+        finally:
+            self.rt.token_policy.config.enabled = False
+
+    def test_fenster_des_geladenen_modells_begrenzt_das_budget(self):
+        ctl = self.modell_mit_slots(1, fenster=2500)
+        a = self.agent(kontext_token=48000, max_token=600)
+        out = self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertEqual(out["token"]["budget"], 2500)
+
+    def verdichten_warten(self, aid, sek=10):
+        ende = time.monotonic() + sek
+        while time.monotonic() < ende:
+            ag = {x["id"]: x for x in self.hub.coder_agenten_lesen()["agenten"]}[aid]
+            if ag["zusammenfassung"]:
+                return ag
+            time.sleep(0.05)
+        self.fail("keine Zusammenfassung")
+
+    def test_alter_verlauf_wird_vom_modell_zusammengefasst(self):
+        def antwort(r):
+            if "Fasse den folgenden früheren Verlauf" in str(r["messages"][-1]["content"]):
+                return "- Aufgabe: Seite bauen\n- Entscheidung: eine Datei"
+            return "Das ist eine längere Antwort. " * 40
+        ctl = self.modell_mit_slots(1, antworten=antwort)
+        a = self.agent(kontext_token=2000, max_token=300)
+        for i in range(5):
+            self.hub.coder_agent({"agent": a["id"], "text": f"Frage {i} zur Seite", "dateien": []})
+        ag = self.verdichten_warten(a["id"])
+        self.assertIn("Entscheidung: eine Datei", ag["zusammenfassung"])
+        self.assertLessEqual(len(ag["verlauf"]), 4 + 2, "die ältesten Beiträge sind ersetzt, die neuesten bleiben im Wortlaut")
+        ctl.gesehen.clear()
+        self.hub.coder_agent({"agent": a["id"], "text": "Wie weiter?", "dateien": []})
+        system = ctl.gesehen[-1]["messages"][0]["content"]
+        self.assertIn("Bisheriger Verlauf (Zusammenfassung", system)
+        self.assertIn("Aufgabe: Seite bauen", system)
+        log = Path(self.rt.audit.path).read_text(encoding="utf-8")
+        self.assertTrue([z for z in log.splitlines() if "CODER_AGENT_VERDICHTET" in z and '"art": "modell"' in z])
+        self.assertNotIn("Seite bauen", [z for z in log.splitlines() if "CODER_AGENT_VERDICHTET" in z][0], "ins Audit kommt kein Text")
+
+    def test_ohne_modellantwort_gilt_ein_auszug(self):
+        def antwort(r):
+            if "Fasse den folgenden früheren Verlauf" in str(r["messages"][-1]["content"]):
+                return " "                                   # leer: wie `zusammenfassung_leer` in der Harness
+            return "Erster Satz der Antwort. Danach noch viel mehr Text. " * 25
+        self.modell_mit_slots(1, antworten=antwort)
+        a = self.agent(kontext_token=2000, max_token=300)
+        for i in range(5):
+            self.hub.coder_agent({"agent": a["id"], "text": f"Frage {i}. Mehr dazu.", "dateien": []})
+        ag = self.verdichten_warten(a["id"])
+        self.assertIn("Auszug ohne Modell", ag["zusammenfassung"])
+        self.assertIn("Frage 0", ag["zusammenfassung"])
 
     def test_cloud_fehler_ist_eine_antwort_mit_grund_und_das_zeitlimit_waechst_mit_den_token(self):
         from sedra_runtime import labor

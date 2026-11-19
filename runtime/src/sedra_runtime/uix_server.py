@@ -1321,6 +1321,7 @@ class UIXHub:
         out['rollen'] = self._coder_rollen()
         try: rezepte = sorted({str(r['model']) for r in self._routing_recipes() if r.get('model') and r.get('enabled', True)})          # lokale Modelle der Rezepte des Captains
         except Exception: rezepte = []
+        out['politik'] = {r: self._coder_politik(r) for r in coder_agent.POLITIK_ROLLE}          # Vorgaben aus token_policy.yaml je Rolle (die IDE setzt sie beim Wählen der Rolle)
         out['lokal']['rezepte'] = rezepte          # auch nicht geladene: ein Agent darf eines davon wählen, es muss beim Fragen geladen sein
         return out
 
@@ -1370,10 +1371,26 @@ class UIXHub:
             atomic_write_json(self._coder_agenten_datei(), z)
         return {'quelle': 'ok', 'agent': coder_agenten.sicht({'agenten': [a]})[0]}
 
+    def _coder_politik(self, rolle):
+        """Die Vorgaben der token_policy.yaml für eine Rolle des Agenten: {'denken': 'aus'|'standard', 'max_token', 'cap', 'aktiv'}; None ohne Politik."""
+        pol = getattr(self.runtime, 'token_policy', None)
+        if pol is None: return None
+        regel = pol.for_role(coder_agent.POLITIK_ROLLE.get(rolle)) if coder_agent.POLITIK_ROLLE.get(rolle) else dict(pol.config.default)
+        return {'denken': 'aus' if regel.get('reasoning_effort') == 'none' else 'standard', 'max_token': int(regel['max_output_tokens']), 'cap': int(regel['output_cap']),
+                'aktiv': bool(pol.enabled)}
+
+    def _coder_slots(self):
+        """So viele Plätze (Slots) hat das geladene lokale Modell; ohne Angabe 1. Ein fester Platz wird nur gesendet, wenn es ihn gibt."""
+        server = getattr(self.runtime, 'llama_server', None)
+        try: return max([int(m.get('slots') or 1) for m in (server.loaded_models() if server is not None else []) if isinstance(m, dict)] or [1])
+        except Exception: return 1
+
     def coder_agent(self, payload):
         """Eine Frage an ein Modell mit Dateien des Projekts als Kontext (Sperrliste gilt). Nur Text zurück, kein Schreibweg.
         Lokal über den Control Master, Cloud über den Inhaltsschutz (nur wenn der Captain den Anbieter eingeschaltet hat).
-        Mit `agent` (eigener Agent, coder_agenten.py) gelten Weg, Modell und Verlauf des Agenten; die Antwort wird dort gemerkt.
+        Mit `agent` (eigener Agent, coder_agenten.py) gelten Weg, Modell, Verlauf und Zusammenfassung des Agenten; die Antwort wird dort gemerkt.
+        Token sparen (wie in der Harness): Kontextbudget (begrenzt durch das Fenster des Modells), Denken aus, fester Slot, Vorgaben der token_policy je Rolle, eine
+        bedingte zweite Frage mit größerem Budget, wenn die Antwort abgeschnitten wurde, und die Verdichtung des alten Verlaufs.
         Ins Audit kommen Weg, Anbieter, Modell, Zahl der Dateien und Ausgang, nie Fragen- oder Dateitext."""
         ag = None
         vorspann = ''
@@ -1386,63 +1403,137 @@ class UIXHub:
             if vorspann: payload = {**payload, 'text': vorspann + frage_roh}
             payload = {**payload, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': ag['projekt'],
                        'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:], 'rolle': ag['rolle'], 'anweisung': ag['anweisung'],
-                       'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage'], 'zeitlimit': ag['zeitlimit']}
+                       'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage'], 'zeitlimit': ag['zeitlimit'],
+                       'kontext_token': ag['kontext_token'], 'denken': ag['denken'], 'slot': ag['slot'], 'zusammenfassung': ag.get('zusammenfassung', '')}
         p = coder_agent.pruefe(payload)
         if p['vorlage']:                                     # SEDRA-Rolle: der Systemtext der Harness-Vorlage (nur Text, ohne ihre Werkzeuge)
             from .harness import vorlagen as harness_vorlagen
             try: v = harness_vorlagen.laden(self.project_root, p['vorlage'])
             except harness_vorlagen.VorlageFehler: raise ValueError('invalid_template')
             p['vorlage_text'] = coder_agent.rollentext(v, str(v.get('system') or ''))
-        text, belegt, ausgelassen = coder_agent.kontext(p['dateien'], lambda pf: self.coder_datei(p['projekt'], pf))
-        messages = coder_agent.nachrichten(p, text)
-        kopf = {'route': p['route'], 'modus': p['modus'], 'kontext': belegt, 'ausgelassen': ausgelassen}
-        if p['route'] == 'cloud':
-            from . import labor
-            cfg, pid = self._labor_provider({'provider': p['provider']})
-            eintrag = (cfg.get('providers') or {}).get(pid)
-            if isinstance(eintrag, dict):          # eine lange Antwort (viele Token) braucht mehr als die 60 s Standard; nur für diesen Aufruf, die Einstellung des Captains bleibt
-                automatisch = max(int(eintrag.get('timeout_s', 60)), 60 + p['max_token'] // 15)
-                eintrag['timeout_s'] = p['zeitlimit'] or automatisch          # der Agent legt es fest (auch niedriger); 0 = automatisch
-            try:
-                res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, self.runtime.cloud_key_store, audit=self.runtime.audit, max_tokens=p['max_token'])
-            except ValueError: raise
-            except Exception as exc:          # ein Fehler des Anbieters (Zeitlimit, 5xx, Netz) ist eine Antwort mit Grund, kein Absturz: Kette und Manager können damit umgehen
-                res = {'status': 'failed', 'reasons': [str(exc)[:80] or type(exc).__name__], 'model': p['model']}
-            out = {**kopf, 'status': res.get('status'), 'modell': res.get('model') or p['model'], 'anbieter': pid}
-            if res.get('status') == 'completed': out['antwort'] = res.get('reply') or ''
-            else: out['gruende'] = [str(x)[:80] for x in (res.get('reasons') or [])]
-        else:
-            rt = self.runtime
-            server = getattr(rt, 'llama_server', None)
-            geladen = server.loaded_models() if server is not None else []
+        rt = self.runtime
+        politik = self._coder_politik(p['rolle'])
+        if politik and politik['aktiv']:                     # token_policy eingeschaltet: Obergrenze der Rolle und deren Denk-Vorgabe gelten
+            p['max_token'] = min(p['max_token'], politik['cap'])
+            if p['denken'] == 'standard' and politik['denken'] == 'aus': p['denken'] = 'aus'
+        server = getattr(rt, 'llama_server', None)
+        geladen = (server.loaded_models() if server is not None else []) if p['route'] == 'lokal' else []
+        passend = [m for m in geladen if coder_agent.modell_gleich(p['model'], m.get('identifier') or m.get('modelKey'))] if p['model'] else geladen
+        if passend and passend[0].get('contextLength'): p['fenster'] = int(passend[0]['contextLength'])          # das Fenster je Slot begrenzt das Budget
+        messages, belegt, ausgelassen, token = coder_agent.vorbereiten(p, lambda pf: self.coder_datei(p['projekt'], pf))          # Kontextbudget: Dateien, Verlauf gekürzt
+        kopf = {'route': p['route'], 'modus': p['modus'], 'kontext': belegt, 'ausgelassen': ausgelassen, 'token': token}
+
+        def frage_modell(max_token):
+            if p['route'] == 'cloud':
+                from . import labor
+                cfg, pid = self._labor_provider({'provider': p['provider']})
+                eintrag = (cfg.get('providers') or {}).get(pid)
+                if isinstance(eintrag, dict):          # eine lange Antwort (viele Token) braucht mehr als die 60 s Standard; nur für diesen Aufruf, die Einstellung des Captains bleibt
+                    automatisch = max(int(eintrag.get('timeout_s', 60)), 60 + max_token // 15)
+                    eintrag['timeout_s'] = p['zeitlimit'] or automatisch          # der Agent legt es fest (auch niedriger); 0 = automatisch
+                try:
+                    res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, rt.cloud_key_store, audit=rt.audit, max_tokens=max_token)
+                except ValueError: raise
+                except Exception as exc:          # ein Fehler des Anbieters (Zeitlimit, 5xx, Netz) ist eine Antwort mit Grund, kein Absturz: Kette und Manager können damit umgehen
+                    res = {'status': 'failed', 'reasons': [str(exc)[:80] or type(exc).__name__], 'model': p['model']}
+                out = {**kopf, 'status': res.get('status'), 'modell': res.get('model') or p['model'], 'anbieter': pid}
+                if res.get('status') == 'completed': out['antwort'] = res.get('reply') or ''
+                else: out['gruende'] = [str(x)[:80] for x in (res.get('reasons') or [])]
+                return out
             wunsch = p['model']                                       # ein Agent mit eigenem lokalem Modell: nur dieses antwortet, ein anderes nie stillschweigend
-            passend = [m for m in geladen if coder_agent.modell_gleich(wunsch, m.get('identifier') or m.get('modelKey'))] if wunsch else geladen
             if not geladen:
-                out = {**kopf, 'status': 'no_model', 'modell': None}
-            elif not passend:
-                out = {**kopf, 'status': 'model_not_loaded', 'modell': wunsch, 'gruende': ['model_not_loaded']}
-            else:
-                geladen = passend
-                modell = geladen[0].get('identifier') or geladen[0].get('modelKey')
-                with self.lock:
-                    mission = rt.brain.create_mission('Coder-Agent: Frage an das lokale Modell', None, 'S1')
-                    res = rt.control.execute(mission, {'action': 'model_inference', 'provider': 'llama-cpp-server', 'model': modell, 'temperature': p['temperatur'],
-                                                       'max_tokens': p['max_token'], 'messages': messages})
-                if res.get('status') != 'completed':
-                    out = {**kopf, 'status': 'failed', 'modell': modell, 'gruende': [str(res.get('reason_code') or res.get('error') or res.get('status'))[:60]]}
-                else:
-                    r = res['model_result']
-                    antwort = str(r.get('content') or (r.get('message') or {}).get('content') or '').strip()
-                    out = {**kopf, 'status': 'completed' if antwort else 'failed', 'modell': modell, 'antwort': antwort,
-                           **({} if antwort else {'gruende': ['model_answer_empty']})}
-        self.runtime.audit.append('CODER_AGENT', component='uix', payload={'route': p['route'], 'anbieter': out.get('anbieter'), 'modell': out.get('modell'),
-                                                                          'dateien': len(belegt), 'ausgelassen': len(ausgelassen), 'status': out.get('status'), 'modus': p['modus']})
+                return {**kopf, 'status': 'no_model', 'modell': None}
+            if not passend:
+                return {**kopf, 'status': 'model_not_loaded', 'modell': wunsch, 'gruende': ['model_not_loaded']}
+            modell = passend[0].get('identifier') or passend[0].get('modelKey')
+            with self.lock:
+                mission = rt.brain.create_mission('Coder-Agent: Frage an das lokale Modell', None, 'S1')
+                anfrage = {'action': 'model_inference', 'provider': 'llama-cpp-server', 'model': modell, 'temperature': p['temperatur'],
+                           'max_tokens': max_token, 'messages': messages}
+                if p['denken'] == 'aus': anfrage['reasoning_effort'] = 'none'          # Denken aus: weit weniger Ausgabe-Token, schneller (wie in der Harness)
+                if 0 <= p['slot'] < int(passend[0].get('slots') or 1): anfrage['id_slot'] = p['slot']          # fester Platz: der Verlauf-Cache dieses Agenten bleibt erhalten
+                res = rt.control.execute(mission, anfrage)
+            if res.get('status') != 'completed':
+                return {**kopf, 'status': 'failed', 'modell': modell, 'gruende': [str(res.get('reason_code') or res.get('error') or res.get('status'))[:60]]}
+            r = res['model_result']
+            antwort = str(r.get('content') or (r.get('message') or {}).get('content') or '').strip()
+            out = {**kopf, 'status': 'completed' if antwort else 'failed', 'modell': modell, 'antwort': antwort, '_ende': r.get('finish_reason'),
+                   **({} if antwort else {'gruende': ['model_answer_empty']})}
+            if 'id_slot' in anfrage: out['slot'] = anfrage['id_slot']
+            return out
+
+        out = frage_modell(p['max_token'])
+        # Abgeschnitten (Ende wegen Länge, oder ein Codeblock bleibt offen)? Dann genau eine zweite Frage mit größerem Budget (token_policy.escalate), nie blind dasselbe noch einmal.
+        if out.get('status') == 'completed' and (out.get('_ende') == 'length' or str(out.get('antwort') or '').count('```') % 2 == 1):
+            pol = getattr(rt, 'token_policy', None)
+            if pol is not None:
+                regel = pol.for_role(coder_agent.POLITIK_ROLLE.get(p['rolle'])) if coder_agent.POLITIK_ROLLE.get(p['rolle']) else dict(pol.config.default)
+                groesser = pol.escalate({'max_tokens': p['max_token'], 'output_cap': min(regel['output_cap'], coder_agent.TOKEN[1])}, 0)
+                if groesser:
+                    zweite = frage_modell(groesser['max_tokens'])
+                    if zweite.get('status') == 'completed':
+                        out = {**zweite, 'eskaliert': {'von': p['max_token'], 'auf': groesser['max_tokens']}}
+        out.pop('_ende', None)
+        rt.audit.append('CODER_AGENT', component='uix', payload={'route': p['route'], 'anbieter': out.get('anbieter'), 'modell': out.get('modell'),
+                                                                'dateien': len(belegt), 'ausgelassen': len(ausgelassen), 'status': out.get('status'), 'modus': p['modus'],
+                                                                'token': token['geschaetzt'], 'gekuerzt': token['gekuerzt'], 'eskaliert': bool(out.get('eskaliert'))})
         if ag is not None and out.get('status') == 'completed':
             with coder_agenten.LOCK:
                 z = coder_agenten.verlauf_anhaengen(self._coder_agenten_laden(), aid, p['text'], out.get('antwort') or '')
                 if vorspann: z = coder_agenten.post_leeren(z, aid)          # der Post ist mit dieser Antwort zugestellt
                 atomic_write_json(self._coder_agenten_datei(), z)
+            self._coder_verdichten_pruefen(aid, token['budget'])
         return out
+
+    # ---- Verdichten: wird der gemerkte Verlauf eines Agenten zu lang, fasst das Modell die ältesten Beiträge zusammen (sonst ein Auszug ohne Modell, wie in der Harness)
+    VERDICHTEN_ANTEIL = 0.35          # ab diesem Anteil des Kontextbudgets (in Zeichen) wird verdichtet
+    VERDICHTEN_BEHALTEN = 4           # so viele neueste Beiträge bleiben im Wortlaut
+
+    def _coder_verdichten_pruefen(self, aid, budget):
+        with _KETTEN_INIT:
+            if not hasattr(self, '_coder_verdichtet'): self._coder_verdichtet = set()
+            if aid in self._coder_verdichtet: return
+        with coder_agenten.LOCK: ag = coder_agenten.finde(self._coder_agenten_laden(), aid)
+        if ag is None or len(ag['verlauf']) <= self.VERDICHTEN_BEHALTEN + 1: return
+        grenze = int(budget * coder_agent.harness_kontext.ZEICHEN_JE_TOKEN * self.VERDICHTEN_ANTEIL)
+        if sum(len(h['content']) for h in ag['verlauf']) <= grenze: return
+        with _KETTEN_INIT: self._coder_verdichtet.add(aid)
+        threading.Thread(target=self._coder_verdichten, args=(aid,), daemon=True, name='coder-verdichten').start()
+
+    def _coder_verdichten(self, aid):
+        try:
+            with coder_agenten.LOCK: ag = coder_agenten.finde(self._coder_agenten_laden(), aid)
+            if ag is None: return
+            zu = ag['verlauf'][:-self.VERDICHTEN_BEHALTEN]
+            if not zu: return
+            zeilen = [('Frage: ' if h['role'] == 'user' else 'Antwort: ') + h['content'][:1200] for h in zu]
+            text = ('Fasse den folgenden früheren Verlauf in höchstens 8 knappen Stichpunkten zusammen: Aufgabe, getroffene Entscheidungen, offene Punkte, wichtige Namen '
+                    '(Dateien, Funktionen). Keine Einleitung, keine neuen Aussagen.\n\nBisherige Zusammenfassung: ' + (ag.get('zusammenfassung') or '(keine)')
+                    + '\n\nNeuer Verlauf:\n' + '\n'.join(zeilen))[:coder_agent.TEXT_MAX]
+            antwort = ''
+            try:
+                out = self.coder_agent({'text': text, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': '', 'dateien': [], 'modus': 'plan',
+                                        'rolle': 'rueckblick', 'max_token': 700, 'temperatur': 0.1, 'denken': 'aus', 'zeitlimit': ag['zeitlimit'], 'kontext_token': ag['kontext_token']})
+                if out.get('status') == 'completed': antwort = str(out.get('antwort') or '').strip()
+            except Exception: antwort = ''
+            art = 'modell'
+            if not antwort:                                   # leer oder Fehler: ein Auszug ohne Modell (erste Sätze), damit der Verlauf trotzdem nicht ungebremst wächst
+                from .harness import auszug as harness_auszug
+                antwort = harness_auszug.auszug(ag.get('zusammenfassung') or '', [{'typ': 'captain' if h['role'] == 'user' else 'modell', 'text': h['content']} for h in zu],
+                                                maximal=coder_agent.ZUSAMMENFASSUNG_MAX)
+                art = 'auszug'
+            with coder_agenten.LOCK:
+                z = self._coder_agenten_laden()
+                if coder_agenten.verdichten_anwenden(z, aid, zu, antwort): atomic_write_json(self._coder_agenten_datei(), z)
+            self.runtime.audit.append('CODER_AGENT_VERDICHTET', component='uix', payload={'beitraege': len(zu), 'zeichen': len(antwort), 'art': art})
+        finally:
+            with _KETTEN_INIT: self._coder_verdichtet.discard(aid)
+
+    def coder_verdichten_warten(self, sek=10):
+        """Wartet, bis keine Verdichtung mehr läuft (beim Beenden und in Tests): der Hintergrundlauf soll keine Datei offen halten."""
+        ende = time.monotonic() + sek
+        while getattr(self, '_coder_verdichtet', None) and time.monotonic() < ende:
+            time.sleep(0.02)
 
     def coder_agenten_weiter(self, payload):
         """Austausch: die Nachricht des Agenten `id` geht an den Agenten `an`; dessen Antwort kommt zurück und liegt als Post beim Absender
@@ -1531,6 +1622,9 @@ class UIXHub:
         threading.Thread(target=self._kette_ausfuehren, args=(k, eingabe, beteiligt), daemon=True, name='coder-kette').start()
         return {'quelle': 'ok', 'kette': sicht}
 
+    def _kette_audit(self, schritte, status, runden, manager):
+        self.runtime.audit.append('CODER_KETTE', component='uix', payload={'schritte': schritte, 'status': status, 'runden': runden, 'manager': manager})
+
     def _kette_ausfuehren(self, k, eingabe, teilnehmer):
         lock = self._ketten()['lock']
 
@@ -1570,10 +1664,12 @@ class UIXHub:
                 basis = coder_agenten.finde(z, eingabe['manager'])
                 if basis is None: raise ValueError('invalid_manager')
                 angelegt = {}
-                for n in neue:
+                slots = self._coder_slots() if basis['route'] == 'lokal' else 1
+                for i, n in enumerate(neue):
                     eing = coder_agenten.pruefe_neu({'name': n['name'], 'route': basis['route'], 'provider': basis['provider'], 'model': basis['model'], 'projekt': basis['projekt'],
                                                      'rolle': n['rolle'], 'anweisung': n['anweisung'], 'temperatur': 0.3, 'max_token': 6000 if n['rolle'] == 'coder' else 1500,
-                                                     'zeitlimit': basis['zeitlimit']})          # Mitarbeiter erben das Zeitlimit des Managers
+                                                     'zeitlimit': basis['zeitlimit'], 'kontext_token': basis['kontext_token'], 'denken': basis['denken'],
+                                                     'slot': (1 + i % (slots - 1)) if slots > 1 else -1})          # Pool wie in der Harness: der Manager hat Platz 0, die Angestellten 1, 2 …          # Mitarbeiter erben das Zeitlimit des Managers
                     z, a = coder_agenten.anlegen(z, eing)
                     t = teilnehmer[eingabe['manager']]
                     angelegt[n['name'].lower()] = (a['id'], {'name': a['name'], 'rolle': a['rolle'], 'vorlage': '', 'weg': t.get('weg'), 'bereit': t.get('bereit', True)})
@@ -1587,12 +1683,13 @@ class UIXHub:
                                          einstellen=einstellen)
             else:
                 res = coder_kette.lauf(teilnehmer, eingabe['schritte'], eingabe['aufgabe'], frage, melde=melde, abbruch=lambda: k['stopp'], runden_max=eingabe['runden'])
+            self._kette_audit(len(k['schritte']), res['status'], res['runden'], mit_manager)          # erst ins Audit, dann sichtbar fertig: wer auf das Ende wartet, findet den Eintrag
             with lock:
                 k.update(status=res['status'], ergebnis=res['ergebnis'], grund=res['grund'], urteil=res['urteil'], runden=res['runden'], aktuell='', wartet='',
                          zusammenfassung=res.get('zusammenfassung', ''), phase='fertig' if mit_manager else '')
         except Exception as exc:
+            self._kette_audit(len(k['schritte']), 'fehler', k['runden'], mit_manager)
             with lock: k.update(status='fehler', grund=type(exc).__name__[:40], aktuell='', wartet='')
-        self.runtime.audit.append('CODER_KETTE', component='uix', payload={'schritte': len(k['schritte']), 'status': k['status'], 'runden': k['runden'], 'manager': mit_manager})
 
     def modules_view(self, payload=None):
         """Was geladen ist, was abgelehnt wurde und warum, welche Shell läuft – die eine Liste, die das Werkzeug zeichnet."""

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from . import coder_lesen
+from .harness import kontext as harness_kontext          # die Schätzung und die Kürz-Regeln der Harness gelten auch hier (rein, nur json)
 
 TEXT_MAX = 12000               # eine Frage oder Antwort: ganze Dateien gehen zwischen Agenten hin und her (früher 4000 schnitt Code ab)
 VERLAUF_GESAMT = 24000        # so viel Verlauf geht höchstens mit; die ältesten Beiträge fallen zuerst weg
@@ -61,6 +62,14 @@ TEMPERATUR = (0.0, 1.0)
 TOKEN = (200, 8000)          # lange Antworten (ganze Dateien) brauchen viele Token; das Zeitlimit wächst mit
 ZEITLIMIT_MAX = 1800          # Sekunden; 0 heißt automatisch (60 s plus Antwortlänge/15, mindestens die Einstellung des Anbieters)
 ZEITLIMIT_MIN = 30
+# Token sparen (wie in der Harness: kontext.py, token_policy.yaml): ein Kontextbudget je Agent, ältere Beiträge werden gekürzt, dann weggelassen; Denken lässt sich abschalten.
+KONTEXT_AUTO = 12000          # Token, die eine Anfrage höchstens umfassen soll (Eingabe samt Platz für die Antwort); je größer, desto länger braucht jedes Modell
+KONTEXT = (2000, 64000)
+SLOT_MAX = 15                 # fester Platz im Modellserver (id_slot); -1 = der Server wählt; gesendet wird nur, wenn der Server so viele Plätze hat
+ZUSAMMENFASSUNG_MAX = 2000    # Zeichen der Zusammenfassung des früheren Verlaufs (vom Modell, sonst als Auszug)
+# Welche Rolle der token_policy.yaml zu welcher Rolle des Agenten gehört (Vorgaben für Denken und Ausgabebudget; allgemein = die Standardzeile)
+POLITIK_ROLLE = {'manager': 'foreman', 'planer': 'planner', 'coder': 'coder', 'pruefer': 'verifier', 'rueckblick': 'documentation', 'allgemein': None}
+DENKEN = ('standard', 'aus')  # aus: reasoning_effort none beim lokalen Modell (gemessen: 1342 → 77 Token Ausgabe bei gleich langer Antwort)
 
 
 def modell_gleich(a, b) -> bool:
@@ -88,10 +97,22 @@ def optionen(payload) -> dict:
     zeit = payload.get('zeitlimit', 0)
     if isinstance(zeit, bool) or not isinstance(zeit, int) or not (zeit == 0 or ZEITLIMIT_MIN <= zeit <= ZEITLIMIT_MAX):
         raise ValueError('invalid_timeout')
+    kon = payload.get('kontext_token', 0)
+    if isinstance(kon, bool) or not isinstance(kon, int) or not (kon == 0 or KONTEXT[0] <= kon <= KONTEXT[1]):
+        raise ValueError('invalid_context_budget')
+    denken = payload.get('denken', 'standard')
+    if denken not in DENKEN:
+        raise ValueError('invalid_thinking')
+    slot = payload.get('slot', -1)
+    if isinstance(slot, bool) or not isinstance(slot, int) or not -1 <= slot <= SLOT_MAX:
+        raise ValueError('invalid_slot')
+    zusammenfassung = payload.get('zusammenfassung') or ''
+    if not isinstance(zusammenfassung, str) or len(zusammenfassung) > ZUSAMMENFASSUNG_MAX:
+        raise ValueError('invalid_summary')
     vorlage = payload.get('vorlage') or ''
     if not isinstance(vorlage, str) or (vorlage and not VORLAGE_ID.fullmatch(vorlage)):
         raise ValueError('invalid_template')
-    return {'rolle': rolle, 'anweisung': anweisung.strip(), 'temperatur': float(temp), 'max_token': token, 'vorlage': vorlage, 'zeitlimit': zeit}
+    return {'rolle': rolle, 'anweisung': anweisung.strip(), 'temperatur': float(temp), 'max_token': token, 'vorlage': vorlage, 'zeitlimit': zeit, 'kontext_token': kon, 'denken': denken, 'slot': slot, 'zusammenfassung': zusammenfassung.strip()}
 
 
 def rollentext(vorlage: dict, text: str) -> str:
@@ -135,14 +156,16 @@ def pruefe(payload) -> dict:
         turns.append({'role': h['role'], 'content': h['content'][:TEXT_MAX]})
     while len(turns) > 1 and sum(len(h['content']) for h in turns) > VERLAUF_GESAMT:
         turns.pop(0)
+    while turns and turns[0]['role'] == 'assistant':          # der Verlauf beginnt mit einer Frage, sonst bricht der Wechsel Nutzer/Antwort
+        turns.pop(0)
     return {'projekt': projekt, 'text': text, 'route': route, 'modus': modus, 'provider': anbieter, 'model': modell,
             'dateien': list(dict.fromkeys(dateien)), 'history': turns, **optionen(payload)}
 
 
-def kontext(pfade, lese):
+def kontext(pfade, lese, gesamt=GESAMT_ZEICHEN):
     """Dateitext als Kontext. `lese(pfad)` ist die Lese-Funktion mit Sperrliste und wirft bei Fehlern. Gibt (Text, belegt, ausgelassen) zurück;
     belegt: Pfad, Zeichen, gekuerzt. ausgelassen: Pfad und Grund (gesperrt, binaer, zu_gross, nicht_lesbar, kein_platz)."""
-    teile, belegt, aus, rest = [], [], [], GESAMT_ZEICHEN
+    teile, belegt, aus, rest = [], [], [], gesamt
     for pfad in pfade:
         if coder_lesen.pfad_gesperrt(pfad):
             aus.append({'pfad': pfad, 'grund': 'gesperrt'})
@@ -172,15 +195,52 @@ def kontext(pfade, lese):
 
 
 def nachrichten(p, kontext_text):
-    system = SYSTEM + ' ' + MODUS_HINWEIS[p['modus']]
+    """Die Nachrichten für das Modell. Reihenfolge nach Prompt-Cache: zuerst, was sich nie oder selten ändert (Grundtext, Rolle, Rollentext, Anweisung), dann der
+    Modus (wechselt zwischen Plan und Act), dann der Verlauf, ganz hinten die Dateien und die Frage (ändern sich bei jeder Anfrage)."""
+    system = SYSTEM
     if ROLLEN_HINWEIS[p['rolle']]:
         system += ' ' + ROLLEN_HINWEIS[p['rolle']]
     if p.get('vorlage_text'):
         system += '\n\n' + p['vorlage_text']
     if p['anweisung']:
         system += ' Zusätzliche Anweisung für diesen Agenten: ' + p['anweisung']
+    if p.get('zusammenfassung'):
+        system += '\n\nBisheriger Verlauf (Zusammenfassung; die folgenden Beiträge sind neuer):\n' + p['zusammenfassung']
+    system += '\n\n' + MODUS_HINWEIS[p['modus']]
     frage = (kontext_text + '\n\n--- Frage ---\n' if kontext_text else '') + p['text']
     return [{'role': 'system', 'content': system}, *p['history'], {'role': 'user', 'content': frage}]
+
+
+def vorbereiten(p, lese):
+    """Die Nachrichten für ein Modell innerhalb des Kontextbudgets des Agenten (Token der Eingabe plus Platz für die Antwort). Reihenfolge der Sparmaßnahmen:
+    1. Dateien nur so groß, wie Platz ist; 2. ältere Beiträge des Verlaufs auf den Anfang kürzen (die letzten vier bleiben ganz); 3. älteste Frage-Antwort-Paare weglassen.
+    Die aktuelle Frage wird nie gekürzt. Gibt (Nachrichten, belegt, ausgelassen, Info) zurück; Info: geschätzte Token, Budget, was gekürzt wurde."""
+    budget = p['kontext_token'] or KONTEXT_AUTO
+    if p.get('fenster'):          # das Fenster je Slot des geladenen Modells: mehr passt nicht hinein
+        budget = min(budget, int(p['fenster']))
+    reserve = p['max_token']
+    gekuerzt = []
+    frei = budget - reserve - harness_kontext.schaetzen(nachrichten(p, ''))
+    gesamt = max(0, min(GESAMT_ZEICHEN, int(frei * harness_kontext.ZEICHEN_JE_TOKEN)))
+    text, belegt, aus = kontext(p['dateien'], lese, gesamt)
+    if p['dateien'] and (gesamt < GESAMT_ZEICHEN or any(b['gekuerzt'] for b in belegt) or any(a['grund'] == 'kein_platz' for a in aus)):
+        gekuerzt.append('dateien')
+    messages = nachrichten(p, text)
+
+    def zu_gross():
+        return harness_kontext.schaetzen(messages, reserve=reserve) > budget
+    if zu_gross():
+        for i in range(1, max(1, len(messages) - 1 - harness_kontext.KUERZEN_KEEP_LAST)):
+            c = messages[i]['content']
+            if len(c) > harness_kontext.KUERZEN_MAX_CHARS:
+                messages[i] = {**messages[i], 'content': c[:harness_kontext.KUERZEN_MAX_CHARS] + harness_kontext.MARKE}
+                if 'verlauf' not in gekuerzt:
+                    gekuerzt.append('verlauf')
+    while zu_gross() and len(messages) >= 4:          # Grundtext, mindestens ein Paar, aktuelle Frage: ein Paar (Frage und Antwort) weg
+        del messages[1:3]
+        if 'verlauf_weg' not in gekuerzt:
+            gekuerzt.append('verlauf_weg')
+    return messages, belegt, aus, {'geschaetzt': harness_kontext.schaetzen(messages), 'budget': budget, 'gekuerzt': gekuerzt}
 
 
 def modelle(cfg_view, geladen) -> dict:
@@ -192,4 +252,5 @@ def modelle(cfg_view, geladen) -> dict:
         for pr in cfg_view.get('providers', []):
             if pr.get('enabled') and pr.get('status') == 'bereit' and pr.get('default_model'):
                 cloud.append({'id': pr['id'], 'modell': str(pr['default_model'])})
-    return {'lokal': {'bereit': bool(lokal), 'modell': lokal[0] if lokal else None, 'geladen': lokal}, 'cloud': {'an': bool(cfg_view.get('enabled')), 'anbieter': cloud}}
+    return {'lokal': {'bereit': bool(lokal), 'modell': lokal[0] if lokal else None, 'geladen': lokal,
+              'slots': max([int(m.get('slots') or 1) for m in (geladen or []) if isinstance(m, dict)] or [1])}, 'cloud': {'an': bool(cfg_view.get('enabled')), 'anbieter': cloud}}

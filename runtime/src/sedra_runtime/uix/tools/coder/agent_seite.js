@@ -5,7 +5,7 @@
   'use strict';
   const S = root.SIDE, el = S.el, T = S.T;
   S.sonderBau = S.sonderBau || {};
-  const F = S.agentForm = { wegId: '', name: '', vorlage: '', rolle: 'allgemein', temperatur: '0.3', laenge: '1500', zeit: '0', anweisung: '', fehler: '', laeuft: false };
+  const F = S.agentForm = { wegId: '', name: '', vorlage: '', rolle: 'allgemein', temperatur: '0.3', laenge: '1500', zeit: '0', slot: '-1', kontext: '0', denken: 'standard', anweisung: '', fehler: '', laeuft: false };
 
   function neuzeichnen() { S.melde('editor'); }
 
@@ -24,6 +24,14 @@
     return s;
   }
 
+  /* Die Vorgaben der token_policy.yaml für die gewählte Rolle (Denken, Ausgabebudget) übernehmen; der Captain kann sie danach ändern. */
+  function politikAnwenden(rolle) {
+    const pol = (S.politik || {})[rolle];
+    if (!pol) return;
+    F.denken = pol.denken;
+    F.laenge = String([600, 1500, 3000, 6000].filter(function (o) { return o <= pol.max_token; }).pop() || 600);
+  }
+
   function vorlageVon(id) { return (S.vorlagen || []).filter(function (v) { return v.id === id; })[0] || null; }
 
   /* Gilt für diese Wahl die Unabhängigkeitsregel (ein Prüfer nicht auf dem Modell eines Bau-Agenten)? */
@@ -39,7 +47,7 @@
   function vorlageGewaehlt(id) {
     F.vorlage = id;
     const v = vorlageVon(id);
-    if (v && v.vorgabe && v.vorgabe.rolle) { F.rolle = v.vorgabe.rolle; F.temperatur = String(v.vorgabe.temperatur); F.laenge = String(v.vorgabe.max_token); }
+    if (v && v.vorgabe && v.vorgabe.rolle) { F.rolle = v.vorgabe.rolle; politikAnwenden(F.rolle); F.temperatur = String(v.vorgabe.temperatur); F.laenge = String(v.vorgabe.max_token); }
     const emp = v && v.empfohlen && v.empfohlen.modell;
     const passend = emp ? S.wege.filter(function (w) { return w.route === 'lokal' && S.gleichesModell(w.model, emp); })[0] : null;
     if (passend) F.wegId = passend.id;
@@ -51,12 +59,12 @@
     F.fehler = ''; F.laeuft = true; neuzeichnen();
     let id = null;
     try {
-      id = await S.neuerAgent(F.wegId, F.name, { rolle: F.rolle, anweisung: F.anweisung, temperatur: Number(F.temperatur), max_token: Number(F.laenge), vorlage: F.vorlage, zeitlimit: Number(F.zeit) });
+      id = await S.neuerAgent(F.wegId, F.name, { rolle: F.rolle, anweisung: F.anweisung, temperatur: Number(F.temperatur), max_token: Number(F.laenge), vorlage: F.vorlage, zeitlimit: Number(F.zeit), kontext_token: Number(F.kontext), denken: F.denken, slot: Number(F.slot) });
     } catch (e) { S.agentFehler = T('ag_anlegen_fehler', String((e && e.message) || '?').slice(0, 160)); }
     F.laeuft = false;
     if (id) {
       const neu = (S.eigeneAgenten || []).filter(function (a) { return a.id === id; })[0];
-      F.name = ''; F.anweisung = ''; F.vorlage = ''; F.rolle = 'allgemein'; F.temperatur = '0.3'; F.laenge = '1500'; F.zeit = '0';
+      F.name = ''; F.anweisung = ''; F.vorlage = ''; F.rolle = 'allgemein'; F.temperatur = '0.3'; F.laenge = '1500'; F.zeit = '0'; F.slot = '-1'; F.kontext = '0'; F.denken = 'standard';
       S.sag(T('ag_angelegt', neu ? neu.name : ''));
       S.schliesse('agent-neu');                                  /* der neue Agent ist gewählt: sein Chat steht rechts */
       S.z.seiteRechts = true; S.z.rechtsReiter = 'chat'; S.merke(); S.melde('layout'); S.melde('rechts');
@@ -90,11 +98,14 @@
       modellListe('ag_modelle_cloud', S.wege.filter(function (w) { return w.route === 'cloud'; })),
       modellListe('ag_modelle_lokal', S.wege.filter(function (w) { return w.route === 'lokal'; }))]);
     const vorlage = auswahl('an:vorlage', 'ag_vorlage', [['', T('ag_vorlage_keine')]].concat((S.vorlagen || []).map(function (x) { return [x.id, x.name]; })), F.vorlage, vorlageGewaehlt);
-    const rolle = auswahl('an:rolle', 'ag_rolle', [['allgemein', T('ro_allgemein')], ['manager', T('ro_manager')], ['planer', T('ro_planer')], ['coder', T('ro_coder')], ['pruefer', T('ro_pruefer')], ['rueckblick', T('ro_rueckblick')]], F.rolle, function (x) { F.rolle = x; });
+    const rolle = auswahl('an:rolle', 'ag_rolle', [['allgemein', T('ro_allgemein')], ['manager', T('ro_manager')], ['planer', T('ro_planer')], ['coder', T('ro_coder')], ['pruefer', T('ro_pruefer')], ['rueckblick', T('ro_rueckblick')]], F.rolle, function (x) { F.rolle = x; politikAnwenden(x); neuzeichnen(); });
     const temp = auswahl('an:temp', 'ag_temperatur', [['0.1', T('te_genau')], ['0.3', T('te_ausgewogen')], ['0.7', T('te_kreativ')]], F.temperatur, function (x) { F.temperatur = x; });
     const laenge = auswahl('an:laenge', 'ag_laenge', [['600', T('la_kurz')], ['1500', T('la_normal')], ['3000', T('la_lang')], ['6000', T('la_sehr_lang')]], F.laenge, function (x) { F.laenge = x; });
 
     const zeit = auswahl('an:zeit', 'ag_zeitlimit', [['0', T('zl_auto')]].concat([60, 120, 240, 480, 900, 1800].map(function (s) { return [String(s), T('zl_min', s / 60)]; })), F.zeit, function (x) { F.zeit = x; });
+    const kontextBudget = auswahl('an:kontext', 'ag_kontext', [['0', T('kb_auto')], ['6000', T('kb_sparsam')], ['24000', T('kb_gross')], ['48000', T('kb_sehr_gross')]], F.kontext, function (x) { F.kontext = x; });
+    const denken = auswahl('an:denken', 'ag_denken', [['standard', T('dk_standard')], ['aus', T('dk_aus')]], F.denken, function (x) { F.denken = x; });
+    const slotWahl = auswahl('an:slot', 'ag_slot', [['-1', T('sl_auto')]].concat(Array.from({ length: Math.max(S.slots || 1, 1) }, function (_x, i) { return [String(i), T('sl_nr', i)]; })), F.slot, function (x) { F.slot = x; });
     const knopf = el('button', { class: 'knopf', type: 'button', disabled: F.laeuft || !S.wege.length, data: { fid: 'an:anlegen' }, on: { click: anlegen } },
       [T(F.laeuft ? 'ag_wird_angelegt' : 'ag_jetzt_anlegen')]);
 
@@ -108,6 +119,7 @@
       unabhaengigVerletzt() ? el('span', { class: 'zeile-neben breit', role: 'alert', text: T('ag_unabhaengig') }) : null,
       feld('ag_temperatur', temp), feld('ag_laenge', laenge),
       feld('ag_zeitlimit', zeit, T('ag_zeitlimit_hinweis')),
+      feld('ag_kontext', kontextBudget, T('ag_kontext_hinweis')), feld('ag_denken', denken, T('ag_denken_hinweis')), feld('ag_slot', slotWahl, T('ag_slot_hinweis')),
       el('div', { class: 'breit' }, [feld('ag_anweisung_platz', anweisung)])
     ]);
     return el('div', { class: 'agent-seite', role: 'tabpanel', 'aria-label': T('ag_neu') }, [

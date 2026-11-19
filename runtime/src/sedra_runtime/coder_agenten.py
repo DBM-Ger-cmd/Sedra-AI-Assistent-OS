@@ -52,7 +52,7 @@ def bereinige(roh) -> dict:
             opt = coder_agent.optionen({})
         agenten.append({'id': a['id'], 'name': _text(a.get('name'), NAME_MAX) or 'Agent', 'route': route, 'provider': provider,
                         'model': _text(a.get('model'), 120), 'projekt': _text(a.get('projekt'), 60), 'verlauf': _verlauf(a.get('verlauf')),
-                        'post': _post(a.get('post')), **opt})
+                        'post': _post(a.get('post')), **opt, 'zusammenfassung': _text(a.get('zusammenfassung'), coder_agent.ZUSAMMENFASSUNG_MAX)})
     return {'agenten': agenten[:AGENTEN_MAX]}
 
 
@@ -77,6 +77,16 @@ def post_ablegen(z: dict, aid, von: str, text: str) -> dict:
         raise ValueError('invalid_agent')
     a['post'] = _post([*a.get('post', []), {'von': von, 'text': text}])
     return z
+
+
+def verdichten_anwenden(z: dict, aid, zu: list, zusammenfassung: str) -> bool:
+    """Die ältesten Beiträge `zu` durch die Zusammenfassung ersetzen. Nur wenn der Verlauf noch mit genau diesen Beiträgen beginnt (inzwischen Geändertes bleibt unberührt)."""
+    a = finde(z, aid)
+    if a is None or not zu or a['verlauf'][:len(zu)] != zu:
+        return False
+    a['verlauf'] = a['verlauf'][len(zu):]
+    a['zusammenfassung'] = zusammenfassung[:coder_agent.ZUSAMMENFASSUNG_MAX]
+    return True
 
 
 def post_leeren(z: dict, aid) -> dict:
@@ -121,7 +131,7 @@ def aendern(z: dict, aid, payload) -> dict:
     a = finde(z, aid)
     if a is None:
         raise ValueError('invalid_agent')
-    a.update(pruefe_neu({**{k: a[k] for k in ('name', 'route', 'provider', 'model', 'projekt', 'rolle', 'anweisung', 'temperatur', 'max_token', 'vorlage', 'zeitlimit')}, **(payload or {})}))
+    a.update(pruefe_neu({**{k: a[k] for k in ('name', 'route', 'provider', 'model', 'projekt', 'rolle', 'anweisung', 'temperatur', 'max_token', 'vorlage', 'zeitlimit', 'kontext_token', 'denken', 'slot')}, **(payload or {})}))
     return z
 
 
@@ -136,7 +146,7 @@ def anlegen(z: dict, eingabe: dict) -> tuple[dict, dict]:
     """Einen Agenten anhängen. Gibt (neue Liste, Agent) zurück; zu viele Agenten sind ein Kennwort."""
     if len(z['agenten']) >= AGENTEN_MAX:
         raise ValueError('too_many_agents')
-    a = {**eingabe, 'id': neue_id(), 'verlauf': [], 'post': []}
+    a = {**eingabe, 'id': neue_id(), 'verlauf': [], 'post': [], 'zusammenfassung': ''}
     return {'agenten': [*z['agenten'], a]}, a
 
 
@@ -159,5 +169,5 @@ def sicht(z: dict) -> list:
     """Was die Oberfläche zeigt: Name, Weg, Modell, Projekt und Verlauf, ohne Schlüssel."""
     return [{'id': a['id'], 'name': a['name'], 'route': a['route'], 'provider': a['provider'], 'model': a['model'],
              'projekt': a['projekt'], 'verlauf': a['verlauf'], 'rolle': a['rolle'], 'anweisung': a['anweisung'],
-             'temperatur': a['temperatur'], 'max_token': a['max_token'], 'vorlage': a['vorlage'], 'zeitlimit': a['zeitlimit'],
+             'temperatur': a['temperatur'], 'max_token': a['max_token'], 'vorlage': a['vorlage'], 'zeitlimit': a['zeitlimit'], 'kontext_token': a['kontext_token'], 'denken': a['denken'], 'slot': a['slot'], 'zusammenfassung': a.get('zusammenfassung', ''),
              'post': len(a.get('post') or [])} for a in z['agenten']]
