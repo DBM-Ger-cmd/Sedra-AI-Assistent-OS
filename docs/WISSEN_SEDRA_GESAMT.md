@@ -64,7 +64,7 @@ Deutsch, kurz, Ergebnis zuerst, Zahlen belegen, Unsicheres als Vermutung kennzei
 
 ## 8. Offene Punkte (Stand 31.10.2026)
 
-**Stand 17.11.2026:** Die offenen Punkte zum Workflow Studio stehen in Abschnitt 23. Die Liste unten ist vom 31.10. und nur teilweise noch gültig.
+**Stand 19.11.2026:** Die aktuellen offenen Punkte (Coder-Manager, Modelltest, Translator-App, Wissens-Sitzung) stehen in Abschnitt 27. **Stand 17.11.2026:** Die offenen Punkte zum Workflow Studio stehen in Abschnitt 23. Die Liste unten ist vom 31.10. und nur teilweise noch gültig.
 
 1. **Nemotron-Test:** Modelldatei fehlt; Download nur mit Ja; die Sitzung `lauf-und-nemotron` wartet auf zwei Klicks im Cockpit.
 2. **Wiederholungs-Deckel:** Soll eine Dauerfreigabe Wiederholungen derselben Aufgabe decken (wie viele)? Entscheidung des Captains.
@@ -653,6 +653,39 @@ Der Chat hat den Designpass des Workflow Studios (v1.6, HTML-Vorlage) nachgesch�
 
 **Offen:** Abnahme am PC (Aufbau-Wächter, Vorprüfer-Hinweis, Live-Karten im Studio, Datenschutz-Schalter); Neustart über `START_SEDRA.bat` für die Python-Fixes; Prüfung, ob der MCP-Zugang bei ausgeschaltetem Schalter sonst unbeschränkt ist (so gewollt, nicht geändert); Hardening O-2, O-4 bis O-7 (siehe Abschnitt 25); Stash `codex-checkout vor Wechsel auf main` kann nach Sichtung gelöscht werden; die drei Hilfswerkzeug-Wächter lesen den Schalter beim Bau, also je Aufruf neu.
 
+## 27. Arbeit im Chat vom 19.11.2026 (Claude Code, Coder-Manager: Übergabe, Testmanager, NIM-Modelltest, Translator-Aufnahme-App)
+
+**Gebaut (nicht gepusht):**
+- Coder-Übergabe `KOORDINATION_SEDRA/00_UEBERGABE/UEBERGABE_CODER_MANAGER.md` auf HEAD `e39474a` nachgezogen und als Commit `52cb167` auf `main` festgehalten (nur diese Datei). Lese-Check der Coder-Tests: 276 bestanden, Exit-Code 0.
+- Cloud-Modellliste der Coder-App: vorher nur ein Modell je Anbieter. Neu: `local_config/cloud_modelle.yaml` (Liste je Anbieter), `cloud_settings._modelle_liste`, `coder_agent.modelle` (alle Modelle), `uix/tools/coder/agent_echt.js` (Auswahl-Kennung aus Anbieter und Modell). Tests: 297 bestanden, 1 übersprungen, Exit-Code 0. Nach Bereinigung 77 Einträge. Nicht committet.
+- Testmanager `CA-8CFAAF74` (Rolle manager, Route cloud, nvidia, `google/gemma-4-31b-it`) in `local_config/coder_agenten.json` angelegt, auf Bitte des Captains über das Modul, nicht über die Freigabe-Tür. Die Cloud-Anfrage an ihn ist noch nicht gestellt.
+
+**NIM-Modelltest (Ordner `KOORDINATION_SEDRA/05_MODELLTEST_2026-11-19`):**
+- Lauf 1, einmal freigegeben: 8 Chat-Modelle × 5 feste Fragen = 40 Anfragen, 36 Fehler. Nur `google/gemma-4-31b-it` antwortete (4 von 5; JSON-Frage Timeout nach 60 s). Sieben Modelle HTTP 410 (End of Life). Tabelle `ergebnis_tabelle.md`, Rohdaten `ergebnisse.json`.
+- Lauf 2 (Vorprüfung aller 77 Modelle mit einem Wort, dann 5 Fragen je bestandenem Modell, Timeout 180 s): zum Sichern nicht abgeschlossen (rund 40 von 77 geprüft, Hintergrundaufgabe `b699ckt57`). Bisher bestanden: `meta/muse-glimmer-30b`. `google/gemma-4-31b-it` brach bei der Einwort-Vorprüfung nach 180 s ab. Ergebnis offen; Dateien `vorpruefung_v2.json` und `ergebnisse_v2.json` entstehen am Ende.
+- Die sieben 410-Modelle sind aus der Liste gestrichen (Captain-Ja). Zwei davon (`nvidia/nemotron-3-super-120b-a12b`, `nvidia/llama-3.1-nemotron-ultra-253b-v1`) antworten nach Aussage des Captains in Hermes, Pi und dem Sedra-Chat. Ungeklärt, ob dort ein anderer Weg (lokal) genutzt wird.
+
+**Translator-Aufnahme-App (Sitzung `translator-aufnahme-app`):** Windows-App im Hintergrund, nimmt Kursgespräche auf; Auswertung in Sedra über die Cloud-Route (NVIDIA, Modus test). Schnittstelle als Ablage vorgeschlagen: `workspace/SEDRA_OS/local_config/gateway/eingang`. Testpaar noch nicht abgelegt; die Sitzung wartet auf ein Ja direkt in ihrem Chat. Laut Sitzung 22 Tests grün (nicht nachgeprüft). Offen: Aufnahme mit Beteiligten (Einwilligung fehlt), Tray-Symbol, Autostart, klare deutsche Fehlermeldungen.
+
+**Wissens-Sitzung (`wissensdatenbank-kleines`):** Planung, welches kleine lokale Chat-Modell und welches Embedding-Modell zur Wissensdatenbank passt. Vorhanden ist schon Vektorsuche: `runtime/src/sedra_runtime/wissen/fusion.py`, `wissen/embed.py` (Embedding-Server Port 8094, CPU), `wissen/einbetten.py`. Ergebnis als `KOORDINATION_SEDRA/06_WISSEN_LOKAL_2026-11-19/vorschlag.md`, zum Sichern noch nicht da.
+
+**Entscheidungen des Captains:** 19.11. Testmanager über Cloud (Modus test). Freigabe-Karte pro Cloud-Anfrage zu aufwendig: ein Lauf, ein Ja, der Ablauf steht im Skript. Abgeschaltete Modelle streichen. Ablage-Ja für die Translator-App, im eigenen Chat. Wissens-Aufgabe als eigene Sitzung.
+
+**Fallen:**
+- Die Freigabe-Tür legt für jede Cloud-Anfrage eine Karte an; bei Massenläufen unbrauchbar. Ein Lauf-Skript mit einem Ja im Chat ist der Weg, die Tür bleibt unverändert.
+- Der NVIDIA-Katalog vom 09.11. ist veraltet: sieben Modelle End of Life, andere mit 404 oder 500. Eine Katalogliste ersetzt keine Live-Prüfung.
+- Die laufende Sedra-Instanz (PID 46592) hat den alten Code. Nach Python-Änderungen neu starten, sonst wirkt die neue Modellliste nicht. `START_SEDRA.bat --replace` beendet das laufende Fenster.
+- PowerShell expandiert keine Glob-Muster für `pytest`; Dateiliste explizit übergeben. Das venv hat kein pytest, das Systempython schon.
+- `coder_agenten.json` existierte beim Lese-Check nicht; die Anlage hat sie erzeugt.
+
+**Offen:**
+- Lauf 2 abwarten, Gemma-Timeout klären (Ursache, nicht nur Wiederholung), dann Tabelle schreiben.
+- Testmanager: Vorschlags-Anfrage an `CA-8CFAAF74` noch nicht gestellt.
+- Translator: Ablage-Ja direkt in ihrem Chat, dann Testpaar.
+- Commit der Coder-Änderungen (`cloud_settings.py`, `coder_agent.py`, `agent_echt.js`) nur auf Ja. Ob `cloud_modelle.yaml` ins Repo kommt, ist zu klären (liegt in `local_config`).
+- `main` liegt 19 Commits vor `origin/main`, nicht gepusht.
+- Viele Worktrees und Branches aus früheren Sitzungen (`wc_hermes_*`, `wc_pi_*` u. a.), nicht aufgeräumt.
+
 ## 9. Alle Chats (Sitzungen), nach Datum
 **Workflow Studio (Chat):**
 - 17.–18.11. Claude Code, Chat „Vorarbeiter: Studio-Bedienung nach main, Vorprüfer, Datenschutz EU, Aufbau-Wächter“: gepusht bis `origin/main` `a1f9071`; Abschnitt 26
@@ -682,6 +715,9 @@ Der Chat hat den Designpass des Workflow Studios (v1.6, HTML-Vorlage) nachgesch�
 - 22.10. Spec 1 Harness C1, C2, H1–H5; Shell D bauen S4.3–S4.8; Spec 7 S7.1 Goldsatz und Messplan; Spec 3 Cloud & GateWay (→ G1).
 - 21.10. PIPE-12 versteckte Tests schärfen; Spec 1 Bau-Specs → G3; Spec 1 Design → G2; Spec 0 Harness K0.7–K0.25, F1–F3; Shell D bauen S4.1, S4.2, S4.9; PROFIL-01/02 und PIPE-10.
 - 20.10. Spec 4 Shell D Design → G2; PIPE-09 (ein Bau-Ort, Gleichlauf-Test); Pipeline PIPE-06/07, V1–V4, ANA-06/08/10; Linie L1–L3 Bauwerkzeuge.
+
+**Coder-Manager (Chat, 19.11.):**
+- 19.11. Claude Code, Chat „Coder-Manager: Übergabe, Testmanager, NIM-Modelltest“: Übergabe `52cb167`, Cloud-Modellliste, Modelltest Lauf 1 und 2 (Abschnitt 27). Unterchats: `translator-aufnahme-app` (Windows-Aufnahme-App für Kursgespräche), `wissensdatenbank-kleines` (Wissensdatenbank mit kleinem lokalen Modell).
 
 **Hermes Agent Optimierung (Gruppe):** 28.10. Hermes-Einrichtung starten (`E:\HermesAgentOrdner\Hermes Arbeits ordner`).
 
