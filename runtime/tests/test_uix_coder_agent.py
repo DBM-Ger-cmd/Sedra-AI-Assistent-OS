@@ -284,6 +284,261 @@ class Hub(unittest.TestCase):
         self.rt.control = Folge()
         return self.rt.control
 
+    def test_bausteine_im_hub_regeln_skills_und_wissen_mit_route(self):
+        import tempfile as tf
+        from sedra_runtime.harness import projekte as hp
+        ctl = self.modell_mit_slots(1)
+        with tf.TemporaryDirectory() as repo:
+            (Path(repo) / "docs" / "AAR").mkdir(parents=True)
+            (Path(repo) / "docs" / "AAR" / "LESSONS.md").write_text("- Immer erst lesen.\n", encoding="utf-8")
+            alt = hp.REPO
+            hp.REPO = Path(repo)
+            self.addCleanup(setattr, hp, "REPO", alt)
+            lib = Path(self.hub.runtime.project_root) / "runtime_data" / "skill_library_core"
+            (lib / "skills" / "review").mkdir(parents=True)
+            (lib / "skills" / "review" / "SKILL.md").write_text("# Review\nCheckliste\n", encoding="utf-8")
+            (lib / "index.json").write_text(json.dumps({"skills": [{"id": "review", "name": "Review", "description": "review checklist for code", "references": [], "flags": []}]}), encoding="utf-8")
+            gesehen = {}
+
+            class Speicher:
+                class konfig:
+                    kontext_treffer, je_treffer, gesamt, datamarking = 3, 500, 1500, False
+
+                def suche(self_, frage, **kw):
+                    gesehen["route"] = kw["route"]
+                    return {"treffer": [{"id": "W1", "text": "Wissen zur Frage", "personenbezug": False}, {"id": "W2", "text": "Name Max Muster", "personenbezug": True}], "modus": "volltext"}
+
+                def audit(self_, *a, **k):
+                    pass
+            self.rt.wissen = Speicher()
+            self.addCleanup(setattr, self.rt, "wissen", None)
+            a = self.agent(bausteine=["regeln", "wissen", "skills"])
+            self.assertEqual(a["bausteine"], ["regeln", "wissen", "skills"])
+            out = self.hub.coder_agent({"agent": a["id"], "text": "review checklist for code", "dateien": []})
+            gesendet = json.dumps(ctl.gesehen[-1]["messages"], ensure_ascii=False)
+            self.assertIn("Immer erst lesen", gesendet)
+            self.assertIn("Wissen zur Frage", gesendet)
+            self.assertIn("Skill „Review“", gesendet)
+            self.assertEqual(gesehen["route"], "local", "ein lokaler Agent fragt das Wissen mit der lokalen Route")
+            self.assertEqual(out["bausteine"], {"regeln": True, "wissen": 2, "skills": "Review"})
+            c = self.agent(name="Wolke", route="cloud", provider="nvidia", model="m1", bausteine=["wissen"])
+            from sedra_runtime import labor
+            labor.cloud_chat, alt_chat = (lambda cfg, pid, model, messages, *a, **k: (gesehen.update(msgs=json.dumps(messages, ensure_ascii=False)) or {"status": "completed", "reply": "ok", "provider": pid, "model": model})), labor.cloud_chat
+            self.addCleanup(setattr, labor, "cloud_chat", alt_chat)
+            self.hub._labor_provider = lambda payload: ({"providers": {"nvidia": {}}}, payload["provider"])
+            self.hub.coder_agent({"agent": c["id"], "text": "Frage", "dateien": []})
+            self.assertEqual(gesehen["route"], "cloud", "ein Cloud-Agent fragt mit der Cloud-Route: Treffer mit Personenbezug fallen weg")
+            self.assertIn("Wissen zur Frage", gesehen["msgs"])
+            self.assertNotIn("Max Muster", gesehen["msgs"])
+
+    def test_bausteine_ohne_quellen_sind_hinweise_keine_fehler(self):
+        ctl = self.modell_mit_slots(1)
+        self.rt.wissen = None
+        a = self.agent(bausteine=["regeln", "wissen", "skills"])
+        out = self.hub.coder_agent({"agent": a["id"], "text": "hi", "dateien": []})
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["bausteine"]["wissen"], "wissen_aus")
+        self.assertEqual(out["bausteine"]["skills"], "skills_nicht_gebaut")
+
+    def antwort_warten(self, rid, bis=("fertig", "fehler", "abgebrochen"), sek=10):
+        ende = time.monotonic() + sek
+        while time.monotonic() < ende:
+            a = {x["id"]: x for x in self.hub.coder_antworten_lesen()["antworten"]}[rid]
+            if a["status"] in bis:
+                return a
+            time.sleep(0.02)
+        self.fail("Lauf endet nicht")
+
+    def strom_modell(self, schritte, ende="stop"):
+        """Ein lokales Modell, das seinen Text stückweise über request['stream'] liefert; der Stopp wirft aus dem Empfänger wie im echten Adapter."""
+        gesehen = []
+        weiter = threading.Event()
+
+        class Server:
+            def loaded_models(self_):
+                return [{"identifier": "test-modell", "slots": 1}]
+
+        class Strom:
+            def execute(self_, mission, request):
+                gesehen.append(request)
+                teile, abgebrochen = [], False
+                for s in schritte:
+                    if s is None:
+                        weiter.wait(5)
+                        continue
+                    try:
+                        if request.get("stream"): request["stream"]("antwort", s)          # ohne Lauf (kein stream) wird nur gesammelt
+                    except Exception:                         # der Stopp: der Adapter schließt die Verbindung und meldet "abgebrochen"
+                        abgebrochen = True
+                        break
+                    teile.append(s)
+                return {"status": "completed", "model_result": {"content": "".join(teile), "finish_reason": "abgebrochen" if abgebrochen else ende,
+                                                                "usage": {"input_tokens": 1200, "output_tokens": 30, "cached_tokens": 1000},
+                                                                "timings": {"cache_n": 1000, "prompt_n": 200, "predicted_ms": 900.5}}}
+        self.rt.llama_server, self.rt.control = Server(), Strom()
+        self.addCleanup(weiter.set)
+        return gesehen, weiter
+
+    def test_antwort_laeuft_im_hintergrund_mit_live_text_und_echtem_verbrauch(self):
+        gesehen, weiter = self.strom_modell(["Hallo ", "Welt", None, "!"])
+        a = self.agent()
+        start = self.hub.coder_antworten_neu({"agent": a["id"], "text": "Grüße", "dateien": []})["antwort"]
+        self.assertEqual(start["status"], "laeuft", "die Anfrage kommt sofort zurück")
+        ende = time.monotonic() + 5
+        while time.monotonic() < ende and "Hallo Welt" not in {x["id"]: x for x in self.hub.coder_antworten_lesen()["antworten"]}[start["id"]]["text"]:
+            time.sleep(0.02)
+        zwischen = {x["id"]: x for x in self.hub.coder_antworten_lesen()["antworten"]}[start["id"]]
+        self.assertEqual((zwischen["status"], zwischen["text"]), ("laeuft", "Hallo Welt"), "der Text steht schon, während das Modell noch rechnet")
+        weiter.set()
+        fertig = self.antwort_warten(start["id"])
+        self.assertEqual((fertig["status"], fertig["out"]["status"], fertig["out"]["antwort"]), ("fertig", "completed", "Hallo Welt!"))
+        self.assertEqual(fertig["out"]["verbrauch"], {"eingabe": 1200, "cache": 1000, "ausgabe": 30, "ausgabe_ms": 900.5}, "echte Zahlen des Servers, nicht geschätzt")
+        self.assertTrue(gesehen[-1]["stream_guard"], "der Wächter gegen Endlosschleifen gilt für jede lokale Antwort")
+        verlauf = self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"]
+        self.assertEqual(verlauf[-1]["content"], "Hallo Welt!")
+
+    def test_stopp_beendet_die_antwort_und_merkt_nichts(self):
+        gesehen, weiter = self.strom_modell(["Teil eins ", None, "Teil zwei"])
+        a = self.agent()
+        start = self.hub.coder_antworten_neu({"agent": a["id"], "text": "Lang", "dateien": []})["antwort"]
+        ende = time.monotonic() + 5
+        while time.monotonic() < ende and not {x["id"]: x for x in self.hub.coder_antworten_lesen()["antworten"]}[start["id"]]["text"]:
+            time.sleep(0.02)
+        self.hub.coder_antworten_neu({"id": start["id"], "stopp": True})
+        weiter.set()
+        fertig = self.antwort_warten(start["id"])
+        self.assertEqual((fertig["status"], fertig["out"]["status"], fertig["out"]["teil"]), ("abgebrochen", "abgebrochen", "Teil eins"))
+        self.assertEqual(self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"], [], "eine gestoppte Antwort steht nicht im Verlauf")
+        with self.assertRaises(ValueError):
+            self.hub.coder_antworten_neu({"id": "CL-00000000", "stopp": True})
+
+    def test_runaway_ist_ein_fehler_mit_grund_und_keine_antwort(self):
+        self.strom_modell(["blabla blabla"], ende="runaway")
+        a = self.agent()
+        out = self.hub.coder_agent({"agent": a["id"], "text": "x", "dateien": []})
+        self.assertEqual((out["status"], out["gruende"]), ("failed", ["runaway_wiederholung"]))
+        self.assertEqual(out["teil"], "blabla blabla")
+        self.assertEqual(self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"], [])
+
+    def test_cloud_antwort_wird_nach_dem_stopp_verworfen(self):
+        from sedra_runtime import labor
+        stopp = {}
+
+        def falsch(cfg, pid, model, messages, environ=None, key_store=None, audit=None, max_tokens=None):
+            stopp["lauf"].abbruch.set() if stopp.get("lauf") else None
+            return {"status": "completed", "reply": "fertige Cloud-Antwort", "provider": pid, "model": model}
+        alt = labor.cloud_chat
+        labor.cloud_chat = falsch
+        self.addCleanup(setattr, labor, "cloud_chat", alt)
+        self.hub._labor_provider = lambda payload: ({"providers": {"nvidia": {}}}, payload["provider"])
+        a = self.agent(route="cloud", provider="nvidia", model="m1")
+        lauf = self.hub.coder_antworten_neu({"agent": a["id"], "text": "x", "dateien": []})["antwort"]
+        z = self.hub._antworten()
+        stopp["lauf"] = z["liste"][lauf["id"]]
+        fertig = self.antwort_warten(lauf["id"])
+        if fertig["status"] != "abgebrochen":                    # der Start war schneller als das Setzen: dann gilt der zweite Lauf
+            lauf2 = self.hub.coder_antworten_neu({"agent": a["id"], "text": "y", "dateien": []})["antwort"]
+            stopp["lauf"] = self.hub._antworten()["liste"][lauf2["id"]]
+            fertig = self.antwort_warten(lauf2["id"])
+        self.assertEqual((fertig["status"], fertig["out"]["teil"]), ("abgebrochen", "fertige Cloud-Antwort"))
+
+    def test_antworten_start_geht_durch_die_tuer_der_stopp_nicht(self):
+        self.strom_modell(["ok"])
+        a = self.agent()
+        arten = []
+        original = self.hub.route_tuer
+        self.hub.route_tuer = lambda art, payload, ausfuehren, titel: (arten.append(art), ausfuehren())[1]
+        self.addCleanup(setattr, self.hub, "route_tuer", original)
+        start = self.hub.coder_antworten_seite({"agent": a["id"], "text": "x", "dateien": []})["antwort"]
+        self.assertEqual(arten, ["route:coder_agent"], "dieselbe Stelle wie die Frage über /agent")
+        self.hub.coder_antworten_seite({"id": start["id"], "stopp": True})
+        self.assertEqual(arten, ["route:coder_agent"], "der Stopp verengt nur und braucht keine Freigabe")
+        with self.assertRaises(ValueError):
+            self.hub.coder_antworten_neu({"agent": "CA-00000000", "text": "x"})
+        self.antwort_warten(start["id"])
+
+    def test_agent_liest_dateien_selbst_statt_sie_mitzuschicken(self):
+        antworten = iter(["LIES: main.py", "main.py gibt GEHEIME_FRAGE aus."])
+        ctl = self.modell_mit_slots(1, antworten=lambda r: next(antworten))
+        a = self.agent(projekt=self.pid, werkzeuge="lesen")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "Was tut main?", "dateien": ["main.py", ".env"]})
+        self.assertEqual(out["antwort"], "main.py gibt GEHEIME_FRAGE aus.")
+        erste, zweite = json.dumps(ctl.gesehen[0]["messages"], ensure_ascii=False), json.dumps(ctl.gesehen[1]["messages"], ensure_ascii=False)
+        self.assertNotIn("print(GEHEIME_FRAGE)", erste, "die erste Frage schickt keine Datei mit: sie nennt nur die Namen")
+        self.assertIn("main.py, .env", erste)
+        self.assertIn("print(GEHEIME_FRAGE)", zweite, "das Ergebnis des Lesens kommt in der zweiten Frage")
+        self.assertIn("Ergebnis deiner Lese-Werkzeuge", zweite)
+        self.assertEqual([w["art"] for w in out["werkzeuge"]], ["lies"])
+        verlauf = self.hub.coder_agenten_lesen()["agenten"][0]["verlauf"]
+        self.assertEqual([h["content"] for h in verlauf], ["Was tut main?", "main.py gibt GEHEIME_FRAGE aus."], "im Verlauf stehen nur Frage und Endantwort")
+
+    def test_werkzeuge_sperrliste_und_suche_und_liste(self):
+        antworten = iter(["LIES: .env\nSUCHE: GEHEIME\nLISTE: .", "Fertig."])
+        ctl = self.modell_mit_slots(1, antworten=lambda r: next(antworten))
+        a = self.agent(projekt=self.pid, werkzeuge="lesen")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "Überblick", "dateien": []})
+        zweite = json.dumps(ctl.gesehen[1]["messages"], ensure_ascii=False)
+        self.assertIn("gesperrt", zweite)
+        self.assertNotIn("TOKEN=geheim", zweite, "gesperrte Dateien bleiben draußen")
+        self.assertIn("main.py:1:", zweite.replace("\\n", "\n") if "main.py:1:" in zweite else zweite, "die Suche findet main.py")
+        self.assertIn("Ordner .", zweite)
+        self.assertEqual(out["antwort"], "Fertig.")
+
+    def test_werkzeuge_hoechstens_runden_dann_die_letzte_antwort(self):
+        ctl = self.modell_mit_slots(1, antworten=lambda r: "LIES: main.py")
+        a = self.agent(projekt=self.pid, werkzeuge="lesen")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "x", "dateien": []})
+        self.assertEqual(len(ctl.gesehen), 1 + 4, "eine erste Frage und höchstens vier Runden")
+        self.assertIn("Das war der letzte Lesevorgang", json.dumps(ctl.gesehen[-1]["messages"], ensure_ascii=False))
+        self.assertEqual(len(out["werkzeuge"]), 4)
+
+    def test_werkzeuge_ohne_projekt_tun_nichts(self):
+        ctl = self.modell_mit_slots(1, antworten=lambda r: "LIES: main.py")
+        a = self.agent(projekt="", werkzeuge="lesen")
+        out = self.hub.coder_agent({"agent": a["id"], "text": "x", "dateien": []})
+        self.assertEqual((len(ctl.gesehen), out["antwort"], "werkzeuge" in out), (1, "LIES: main.py", False))
+
+    def test_werkzeuge_budget_kuerzt_das_ergebnis(self):
+        antworten = iter(["LIES: main.py", "ok"])
+        ctl = self.modell_mit_slots(1, antworten=lambda r: next(antworten))
+        (self.rt.filesystem_tool._resolve(self.hub.projects.get(self.pid)["workspace_path"]) / "gross.py").write_text("x = 1\n" * 1500, encoding="utf-8")
+        antworten = iter(["LIES: gross.py", "ok"])
+        a = self.agent(projekt=self.pid, werkzeuge="lesen", kontext_token=2000, max_token=1200)
+        self.hub.coder_agent({"agent": a["id"], "text": "x", "dateien": []})
+        zweite = ctl.gesehen[1]["messages"][-1]["content"]
+        self.assertLessEqual(ca.harness_kontext.schaetzen(ctl.gesehen[1]["messages"], reserve=1200), 2000 + 150, "die zweite Anfrage bleibt im Kontextbudget")
+        self.assertIn("[gekürzt, kein Platz im Budget]", zweite)
+        self.assertLess(len(zweite), 1500, "das Ergebnis wurde gegenüber den 3000 Zeichen je Werkzeug weiter gekürzt")
+
+    def test_lob_und_korrektur_gehen_ins_lernsystem_der_harness(self):
+        from sedra_runtime.harness import belohnung as hb
+        a = self.agent(name="Coder-Eins", vorlage="bauagent", rolle="coder")
+        r = self.hub.coder_agenten_neu({"id": a["id"], "bewerten": "lob", "frage": "Baue f", "antwort": "def f(): return 1"})
+        self.assertEqual(r["urteil"], "lob")
+        wurzel = Path(self.rt.project_root)
+        tag = sorted((wurzel / "runtime_data" / "harness" / "belohnungen").glob("*.md"))[0].read_text(encoding="utf-8")
+        self.assertIn("Gute Antwort", tag)
+        self.assertIn("Coder-Knopf", tag)
+        self.assertIn("def f(): return 1", tag)
+        self.assertIn("Vorlage: bauagent", tag)
+        eintraege = hb.lesen(wurzel, tage=7, art="alle", suche="", limit=20)
+        self.assertEqual(len(eintraege), 1, "der Rückblick und `belohnungen_lesen` finden den Eintrag im selben Speicher wie die Harness")
+        self.assertEqual(self.hub.coder_agenten_neu({"id": a["id"], "bewerten": "lob", "frage": "Baue f", "antwort": "def f(): return 1"}).get("schon"), True, "dieselbe Antwort zählt nur einmal")
+        with self.assertRaises(ValueError):
+            self.hub.coder_agenten_neu({"id": a["id"], "bewerten": "korrektur", "frage": "x", "antwort": "falsch"})          # ohne die Worte des Captains
+        k = self.hub.coder_agenten_neu({"id": a["id"], "bewerten": "korrektur", "frage": "Baue g", "antwort": "def g(): pass", "kommentar": "Die Funktion gibt nichts zurück."})
+        self.assertEqual(k["urteil"], "korrektur")
+        tag = sorted((wurzel / "runtime_data" / "harness" / "belohnungen").glob("*.md"))[0].read_text(encoding="utf-8")
+        self.assertIn("Korrektur des Captains: Die Funktion gibt nichts zurück.", tag)
+        with self.assertRaises(ValueError):
+            self.hub.coder_agenten_neu({"id": "CA-00000000", "bewerten": "lob", "antwort": "x"})
+        with self.assertRaises(ValueError):
+            self.hub.coder_agenten_neu({"id": a["id"], "bewerten": "lob", "antwort": "  "})
+        log = Path(self.rt.audit.path).read_text(encoding="utf-8")
+        zeilen = [z for z in log.splitlines() if "CODER_BELOHNUNG" in z]
+        self.assertEqual(len(zeilen), 2)
+        self.assertNotIn("def f()", " ".join(zeilen), "ins Audit kommt kein Text")
+
     def test_fester_slot_nur_wenn_der_server_ihn_hat(self):
         ctl = self.modell_mit_slots(3)
         a = self.agent(slot=2)

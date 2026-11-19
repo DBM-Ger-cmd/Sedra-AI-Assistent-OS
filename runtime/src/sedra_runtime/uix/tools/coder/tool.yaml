@@ -25,6 +25,8 @@ tool:
     - POST /api/uix/coder/agent           # Agent: Frage mit Dateikontext, nur Text zurück (Sperrliste, Inhaltsschutz, kein Schreibweg); mit agent-Kennung der eigene Agent
     - GET /api/uix/coder/agenten          # eigene Agenten mit Verlauf (coder_agenten.py), nur lesen
     - POST /api/uix/coder/agenten         # eigenen Agenten anlegen: Name, Weg, Modell, Projekt, Rolle; mit id ändern, entfernen oder weiterleiten (Austausch)
+    - GET /api/uix/coder/antworten        # laufende und fertige Fragen mit Live-Text (nur lesen)
+    - POST /api/uix/coder/antworten       # eine Frage im Hintergrund starten (wie /agent) oder mit id und stopp anhalten
     - GET /api/uix/coder/ketten           # Ketten von Agenten mit Fortschritt (coder_kette.py), nur lesen
     - POST /api/uix/coder/ketten          # Kette starten (Agenten in Reihenfolge, Aufgabe) oder stoppen; nur Text, kein Schreibweg
     - POST /api/uix/coder/speichern       # E4: Speichern nur als Antrag an die Freigaben (der Captain stimmt in den Freigaben zu)

@@ -90,6 +90,7 @@
     });
     feld.value = entwurf;
     function ab() {
+      if (S.agentWahl && S.agentLaeuft[S.agentWahl]) { S.stoppeAntwort(S.agentWahl); return; }          /* läuft eine Antwort, ist der Knopf der Stopp */
       if (!feld.value.trim()) return;
       S.sende(feld.value);
       entwurf = ''; feld.value = '';
@@ -114,7 +115,7 @@
       auto, feld,
       el('div', { class: 'knopf-reihe', style: 'margin-top:6px;justify-content:space-between' }, [
         el('span', { class: 'umschalter', role: 'group', 'aria-label': T('ag_modus') }, [modus('plan'), modus('act')]),
-        S.symKnopf('senden', T('ch_senden'), ab, { data: { fid: 'ag:senden' } })
+        S.symKnopf('senden', T(S.agentWahl && S.agentLaeuft[S.agentWahl] ? 'ag_stopp' : 'ch_senden'), ab, { data: { fid: 'ag:senden' } })
       ])
     ]);
 

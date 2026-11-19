@@ -23,6 +23,8 @@ from . import factory_lesen
 from . import coder_lesen
 from . import coder_agent
 from . import coder_agenten
+from . import coder_bausteine
+from . import coder_werkzeuge
 from . import coder_kette
 from . import coder_manager
 from . import coder_speichern
@@ -133,6 +135,24 @@ def _compact_mission(m):
 RAHMEN_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'none'; "
               "form-action 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; frame-ancestors 'self'")
 _KETTEN_INIT = threading.Lock()          # schützt nur das erstmalige Anlegen des Ketten-Zustands eines Hubs (coder_ketten_neu)
+
+
+class _CoderLauf(dict):
+    """Eine laufende Frage der Coder-Agenten: Stand, bisheriger Text und das Stopp-Zeichen. `on_delta` bekommt jedes Teilstück des lokalen Modells."""
+    class Stopp(RuntimeError):
+        """Geworfen aus on_delta, damit der Adapter die Verbindung schließt (der Server hört auf zu rechnen)."""
+
+    def __init__(self, kennung, agent):
+        super().__init__(id=kennung, agent=agent, status='laeuft', text=[], denken=[0], out=None, abbruch=threading.Event())
+
+    @property
+    def abbruch(self):
+        return self['abbruch']
+
+    def on_delta(self, kanal, stueck):
+        if self['abbruch'].is_set(): raise _CoderLauf.Stopp('stopp')
+        if kanal == 'antwort': self['text'].append(str(stueck))
+        elif kanal == 'denken': self['denken'][0] += len(str(stueck))
 
 
 class UIXHub:
@@ -337,6 +357,11 @@ class UIXHub:
 
     def coder_ketten_seite(self, payload):
         return self.route_tuer('route:coder_ketten', payload, lambda: self.coder_ketten_neu(payload), 'App Coder: Agentenkette starten oder stoppen')
+
+    def coder_antworten_seite(self, payload):
+        """Start einer Frage im Hintergrund: dieselbe Stelle und dieselbe Tür wie `/api/uix/coder/agent`. Der Stopp verengt nur und geht nie durch die Tür."""
+        if isinstance(payload, dict) and payload.get('stopp') is True: return self.coder_antworten_neu(payload)
+        return self.route_tuer('route:coder_agent', payload, lambda: self.coder_antworten_neu(payload), 'App Coder: Frage an ein Modell (Cloud möglich)')
 
     def coder_agent_seite(self, payload):
         return self.route_tuer('route:coder_agent', payload, lambda: self.coder_agent(payload), 'App Coder: Frage an ein Modell (Cloud möglich)')
@@ -1355,6 +1380,8 @@ class UIXHub:
         """Einen Agenten anlegen (Name, Weg, Modell, Projekt, Rolle, Anweisung, Temperatur, Antwortlänge); mit `id` ändern, mit `id` und
         `loeschen` entfernen. Der Schalter des Captains für die Cloud gilt beim Fragen, nicht hier."""
         aid = payload.get('id') if isinstance(payload, dict) else None
+        if aid and payload.get('bewerten') in ('lob', 'korrektur'):          # Lob und Korrektur (Lernsystem der Harness); geht durch dieselbe Tür wie das Anlegen
+            return self.coder_agenten_bewerten(payload)
         if aid and payload.get('weiterleiten') is True:          # Austausch zwischen Agenten (ruft die Frage auf, darum außerhalb der Sperre)
             return self.coder_agenten_weiter(payload)
         with coder_agenten.LOCK:
@@ -1371,6 +1398,19 @@ class UIXHub:
             atomic_write_json(self._coder_agenten_datei(), z)
         return {'quelle': 'ok', 'agent': coder_agenten.sicht({'agenten': [a]})[0]}
 
+    @staticmethod
+    def _coder_verbrauch(usage, timings):
+        """Die echten Zahlen des Modellservers: Eingabe, davon aus dem Cache, Ausgabe, Denken, Zeiten in ms; leer, wenn er keine meldet."""
+        out = {}
+        if isinstance(usage, dict):
+            for k, n in (('input_tokens', 'eingabe'), ('cached_tokens', 'cache'), ('output_tokens', 'ausgabe'), ('reasoning_tokens', 'denken')):
+                if type(usage.get(k)) is int: out[n] = usage[k]
+        if isinstance(timings, dict):
+            if 'cache' not in out and type(timings.get('cache_n')) is int: out['cache'] = timings['cache_n']
+            for k, n in (('prompt_ms', 'eingabe_ms'), ('predicted_ms', 'ausgabe_ms')):
+                if isinstance(timings.get(k), (int, float)): out[n] = timings[k]
+        return out
+
     def _coder_politik(self, rolle):
         """Die Vorgaben der token_policy.yaml für eine Rolle des Agenten: {'denken': 'aus'|'standard', 'max_token', 'cap', 'aktiv'}; None ohne Politik."""
         pol = getattr(self.runtime, 'token_policy', None)
@@ -1385,12 +1425,29 @@ class UIXHub:
         try: return max([int(m.get('slots') or 1) for m in (server.loaded_models() if server is not None else []) if isinstance(m, dict)] or [1])
         except Exception: return 1
 
-    def coder_agent(self, payload):
+    def _coder_bausteinquellen(self, route):
+        """Woher die Bausteine kommen: die Regeldatei des Entwicklungsprojekts, die Wissensdatenbank (Route lokal oder Cloud), die Skill-Bibliothek des Projekts."""
+        from .harness import projekte as harness_projekte
+        speicher = getattr(self.runtime, 'wissen', None)
+        wissen_route = 'local' if route == 'lokal' else 'cloud'
+
+        def suche(frage):
+            if speicher is None: return '', [], 'wissen_aus'
+            from .wissen import dienst
+            from .wissen.speicher import CAPTAIN
+            a = dienst.fragen(speicher, frage[:dienst.MAX_FRAGE], leser=CAPTAIN, route=wissen_route)          # Cloud: Treffer mit Personenbezug fallen weg (A-9)
+            teile = dienst.block(speicher, a) if a.treffer else []
+            if len(teile) < 2: return '', [], a.hinweis or a.code or 'keine_treffer'
+            return teile[0]['content'] + '\n' + teile[1]['content'], a.ids, ''
+        return {'regeln_wurzel': harness_projekte.REPO, 'wissen_suche': suche, 'skill_verzeichnis': Path(self.runtime.project_root).joinpath(*coder_bausteine.BIBLIOTHEK)}
+
+    def coder_agent(self, payload, lauf=None):
         """Eine Frage an ein Modell mit Dateien des Projekts als Kontext (Sperrliste gilt). Nur Text zurück, kein Schreibweg.
         Lokal über den Control Master, Cloud über den Inhaltsschutz (nur wenn der Captain den Anbieter eingeschaltet hat).
         Mit `agent` (eigener Agent, coder_agenten.py) gelten Weg, Modell, Verlauf und Zusammenfassung des Agenten; die Antwort wird dort gemerkt.
         Token sparen (wie in der Harness): Kontextbudget (begrenzt durch das Fenster des Modells), Denken aus, fester Slot, Vorgaben der token_policy je Rolle, eine
         bedingte zweite Frage mit größerem Budget, wenn die Antwort abgeschnitten wurde, und die Verdichtung des alten Verlaufs.
+        Mit `lauf` (coder_antworten_neu) wird der lokale Text live weitergereicht und lässt sich stoppen; der Wächter gegen Endlosschleifen gilt für jede lokale Antwort.
         Ins Audit kommen Weg, Anbieter, Modell, Zahl der Dateien und Ausgang, nie Fragen- oder Dateitext."""
         ag = None
         vorspann = ''
@@ -1404,7 +1461,7 @@ class UIXHub:
             payload = {**payload, 'route': ag['route'], 'provider': ag['provider'], 'model': ag['model'], 'projekt': ag['projekt'],
                        'history': ag['verlauf'][-coder_agent.VERLAUF_MAX:], 'rolle': ag['rolle'], 'anweisung': ag['anweisung'],
                        'temperatur': ag['temperatur'], 'max_token': ag['max_token'], 'vorlage': ag['vorlage'], 'zeitlimit': ag['zeitlimit'],
-                       'kontext_token': ag['kontext_token'], 'denken': ag['denken'], 'slot': ag['slot'], 'zusammenfassung': ag.get('zusammenfassung', '')}
+                       'kontext_token': ag['kontext_token'], 'denken': ag['denken'], 'slot': ag['slot'], 'zusammenfassung': ag.get('zusammenfassung', ''), 'bausteine': ag['bausteine'], 'werkzeuge': ag['werkzeuge']}
         p = coder_agent.pruefe(payload)
         if p['vorlage']:                                     # SEDRA-Rolle: der Systemtext der Harness-Vorlage (nur Text, ohne ihre Werkzeuge)
             from .harness import vorlagen as harness_vorlagen
@@ -1420,8 +1477,13 @@ class UIXHub:
         geladen = (server.loaded_models() if server is not None else []) if p['route'] == 'lokal' else []
         passend = [m for m in geladen if coder_agent.modell_gleich(p['model'], m.get('identifier') or m.get('modelKey'))] if p['model'] else geladen
         if passend and passend[0].get('contextLength'): p['fenster'] = int(passend[0]['contextLength'])          # das Fenster je Slot begrenzt das Budget
+        bausteine = {}
+        if p['bausteine']:                                  # Regeln, Wissen, Skills aus der Harness (coder_bausteine.py); zählen gegen das Kontextbudget
+            gesammelt = coder_bausteine.sammeln(p['bausteine'], p['text'], self._coder_bausteinquellen(p['route']))
+            p['regeln_text'], p['wissen_text'], p['skills_text'] = gesammelt['regeln'], gesammelt['wissen'], gesammelt['skills']
+            bausteine = gesammelt['info']
         messages, belegt, ausgelassen, token = coder_agent.vorbereiten(p, lambda pf: self.coder_datei(p['projekt'], pf))          # Kontextbudget: Dateien, Verlauf gekürzt
-        kopf = {'route': p['route'], 'modus': p['modus'], 'kontext': belegt, 'ausgelassen': ausgelassen, 'token': token}
+        kopf = {'route': p['route'], 'modus': p['modus'], 'kontext': belegt, 'ausgelassen': ausgelassen, 'token': token, **({'bausteine': bausteine} if bausteine else {})}
 
         def frage_modell(max_token):
             if p['route'] == 'cloud':
@@ -1432,7 +1494,7 @@ class UIXHub:
                     automatisch = max(int(eintrag.get('timeout_s', 60)), 60 + max_token // 15)
                     eintrag['timeout_s'] = p['zeitlimit'] or automatisch          # der Agent legt es fest (auch niedriger); 0 = automatisch
                 try:
-                    res = labor.cloud_chat(cfg, pid, p['model'], messages, os.environ, rt.cloud_key_store, audit=rt.audit, max_tokens=max_token)
+                    res = labor.cloud_chat(cfg, pid, p['model'], list(messages), os.environ, rt.cloud_key_store, audit=rt.audit, max_tokens=max_token)
                 except ValueError: raise
                 except Exception as exc:          # ein Fehler des Anbieters (Zeitlimit, 5xx, Netz) ist eine Antwort mit Grund, kein Absturz: Kette und Manager können damit umgehen
                     res = {'status': 'failed', 'reasons': [str(exc)[:80] or type(exc).__name__], 'model': p['model']}
@@ -1449,20 +1511,46 @@ class UIXHub:
             with self.lock:
                 mission = rt.brain.create_mission('Coder-Agent: Frage an das lokale Modell', None, 'S1')
                 anfrage = {'action': 'model_inference', 'provider': 'llama-cpp-server', 'model': modell, 'temperature': p['temperatur'],
-                           'max_tokens': max_token, 'messages': messages}
+                           'max_tokens': max_token, 'messages': list(messages)}          # eine Kopie: die Lese-Werkzeuge hängen später Nachrichten an
                 if p['denken'] == 'aus': anfrage['reasoning_effort'] = 'none'          # Denken aus: weit weniger Ausgabe-Token, schneller (wie in der Harness)
                 if 0 <= p['slot'] < int(passend[0].get('slots') or 1): anfrage['id_slot'] = p['slot']          # fester Platz: der Verlauf-Cache dieses Agenten bleibt erhalten
+                anfrage['stream_guard'] = True          # der Wächter (runaway_guard.py) schließt die Verbindung, wenn sich das Modell nur noch wiederholt
+                if lauf is not None: anfrage['stream'] = lauf.on_delta          # live: jedes Teilstück geht an den Lauf; ein Stopp wirft daraus und schließt die Verbindung
                 res = rt.control.execute(mission, anfrage)
             if res.get('status') != 'completed':
                 return {**kopf, 'status': 'failed', 'modell': modell, 'gruende': [str(res.get('reason_code') or res.get('error') or res.get('status'))[:60]]}
             r = res['model_result']
             antwort = str(r.get('content') or (r.get('message') or {}).get('content') or '').strip()
-            out = {**kopf, 'status': 'completed' if antwort else 'failed', 'modell': modell, 'antwort': antwort, '_ende': r.get('finish_reason'),
+            ende = r.get('finish_reason')
+            if ende == 'abgebrochen': return {**kopf, 'status': 'abgebrochen', 'modell': modell, 'teil': antwort}          # Stopp des Captains: nichts wird gemerkt
+            if ende == 'runaway': return {**kopf, 'status': 'failed', 'modell': modell, 'gruende': ['runaway_wiederholung'], 'teil': antwort[:2000]}          # nur noch Wiederholung: das Modell wurde gestoppt
+            out = {**kopf, 'status': 'completed' if antwort else 'failed', 'modell': modell, 'antwort': antwort, '_ende': ende,
                    **({} if antwort else {'gruende': ['model_answer_empty']})}
+            verbrauch = self._coder_verbrauch(r.get('usage'), r.get('timings'))          # was der Server wirklich gerechnet hat (nie geschätzt)
+            if verbrauch: out['verbrauch'] = verbrauch
             if 'id_slot' in anfrage: out['slot'] = anfrage['id_slot']
             return out
 
         out = frage_modell(p['max_token'])
+        # Lese-Werkzeuge: besteht die Antwort nur aus LIES/LISTE/SUCHE-Zeilen, liest der Server (nur lesen, Sperrliste) und fragt mit dem Ergebnis noch einmal; höchstens RUNDEN_MAX Runden.
+        gelesen = []
+        if p['werkzeuge'] == 'lesen' and p['projekt']:
+            leser = {'lies': lambda pf: self.coder_datei(p['projekt'], pf), 'liste': lambda pf: self.coder_dateien(p['projekt'], pf), 'suche': lambda q: self.coder_suche(p['projekt'], q)}
+            for runde in range(coder_werkzeuge.RUNDEN_MAX):
+                aufrufe = coder_werkzeuge.erkenne(out.get('antwort')) if out.get('status') == 'completed' else []
+                if not aufrufe: break
+                ergebnis, protokoll = coder_werkzeuge.ausfuehren(aufrufe, leser)
+                gelesen += protokoll
+                letzte = runde == coder_werkzeuge.RUNDEN_MAX - 1
+                frei_zeichen = int((token['budget'] - p['max_token'] - coder_agent.harness_kontext.schaetzen(messages)) * coder_agent.harness_kontext.ZEICHEN_JE_TOKEN) - 400
+                if frei_zeichen < 200:          # kein Platz mehr im Kontextbudget: die Antwort bleibt, wie sie ist
+                    out['werkzeug_hinweis'] = 'kein_platz'
+                    break
+                if len(ergebnis) > frei_zeichen: ergebnis = ergebnis[:frei_zeichen] + ' … [gekürzt, kein Platz im Budget]'
+                messages.append({'role': 'assistant', 'content': out['antwort']})
+                messages.append({'role': 'user', 'content': 'Ergebnis deiner Lese-Werkzeuge:\n' + ergebnis + '\n\n' + ('Das war der letzte Lesevorgang. ' if letzte else '') + 'Antworte jetzt auf die Frage.'})
+                out = frage_modell(p['max_token'])
+            if gelesen: out['werkzeuge'] = gelesen[:20]
         # Abgeschnitten (Ende wegen Länge, oder ein Codeblock bleibt offen)? Dann genau eine zweite Frage mit größerem Budget (token_policy.escalate), nie blind dasselbe noch einmal.
         if out.get('status') == 'completed' and (out.get('_ende') == 'length' or str(out.get('antwort') or '').count('```') % 2 == 1):
             pol = getattr(rt, 'token_policy', None)
@@ -1474,6 +1562,8 @@ class UIXHub:
                     if zweite.get('status') == 'completed':
                         out = {**zweite, 'eskaliert': {'von': p['max_token'], 'auf': groesser['max_tokens']}}
         out.pop('_ende', None)
+        if lauf is not None and lauf.abbruch.is_set() and out.get('status') == 'completed':          # Cloud lässt sich nicht mitten im Satz stoppen: die fertige Antwort wird verworfen
+            out = {**kopf, 'status': 'abgebrochen', 'modell': out.get('modell'), 'teil': str(out.get('antwort') or '')}
         rt.audit.append('CODER_AGENT', component='uix', payload={'route': p['route'], 'anbieter': out.get('anbieter'), 'modell': out.get('modell'),
                                                                 'dateien': len(belegt), 'ausgelassen': len(ausgelassen), 'status': out.get('status'), 'modus': p['modus'],
                                                                 'token': token['geschaetzt'], 'gekuerzt': token['gekuerzt'], 'eskaliert': bool(out.get('eskaliert'))})
@@ -1529,11 +1619,82 @@ class UIXHub:
         finally:
             with _KETTEN_INIT: self._coder_verdichtet.discard(aid)
 
+    # ---- Antwort-Läufe: eine Frage im Hintergrund mit Live-Text und Stopp (die IDE fragt den Stand ab); kein Warten mehr auf eine ganze Antwort
+    ANTWORTEN_BEHALTEN = 20
+
+    def _antworten(self):
+        with _KETTEN_INIT:
+            if not hasattr(self, '_coder_antworten_zustand'):
+                self._coder_antworten_zustand = {'lock': threading.Lock(), 'liste': {}}
+        return self._coder_antworten_zustand
+
+    def coder_antworten_neu(self, payload):
+        """Eine Frage starten (wie `/api/uix/coder/agent`, aber sofort zurück mit einer Kennung) oder mit `id` und `stopp` den Lauf anhalten."""
+        z = self._antworten()
+        if isinstance(payload, dict) and payload.get('stopp') is True:
+            with z['lock']:
+                lauf = z['liste'].get(str(payload.get('id') or ''))
+                if lauf is None: raise ValueError('invalid_run')
+                lauf['abbruch'].set()
+                return {'quelle': 'ok', 'antwort': self._antwort_sicht(lauf)}
+        if not isinstance(payload, dict): raise ValueError('invalid_payload')
+        if payload.get('agent'):
+            with coder_agenten.LOCK: vorhanden = coder_agenten.finde(self._coder_agenten_laden(), payload['agent']) is not None
+            if not vorhanden: raise ValueError('invalid_agent')
+        lauf = _CoderLauf('CL-' + secrets.token_hex(4).upper(), str(payload.get('agent') or ''))
+        with z['lock']:
+            z['liste'][lauf['id']] = lauf
+            for alt in [k for k, v in z['liste'].items() if v['status'] != 'laeuft'][:-self.ANTWORTEN_BEHALTEN]: z['liste'].pop(alt, None)
+
+        def lauf_ausfuehren():
+            try:
+                lauf['out'] = self.coder_agent(payload, lauf=lauf)
+                lauf['status'] = {'abgebrochen': 'abgebrochen'}.get((lauf['out'] or {}).get('status'), 'fertig')
+            except Exception as exc:
+                lauf['out'] = {'status': 'failed', 'gruende': [str(exc)[:80] or type(exc).__name__]}
+                lauf['status'] = 'fehler'
+        threading.Thread(target=lauf_ausfuehren, daemon=True, name='coder-antwort').start()
+        return {'quelle': 'ok', 'antwort': self._antwort_sicht(lauf)}
+
+    @staticmethod
+    def _antwort_sicht(lauf):
+        return {'id': lauf['id'], 'agent': lauf['agent'], 'status': lauf['status'], 'text': ''.join(lauf['text'])[-20000:], 'denken': lauf['denken'][0], 'out': lauf['out']}
+
+    def coder_antworten_lesen(self, payload=None):
+        z = self._antworten()
+        with z['lock']:
+            return {'quelle': 'ok', 'antworten': [self._antwort_sicht(v) for v in z['liste'].values()]}
+
     def coder_verdichten_warten(self, sek=10):
         """Wartet, bis keine Verdichtung mehr läuft (beim Beenden und in Tests): der Hintergrundlauf soll keine Datei offen halten."""
         ende = time.monotonic() + sek
         while getattr(self, '_coder_verdichtet', None) and time.monotonic() < ende:
             time.sleep(0.02)
+
+    BEWERTEN_TEXT = 4000          # Zeichen je Frage oder Antwort, die ins Lernsystem gehen (die Harness kürzt beim Eintragen weiter)
+
+    def coder_agenten_bewerten(self, payload):
+        """Lob (★) oder Korrektur (⚑) für eine Antwort eines Agenten: derselbe Speicher wie in der Harness (harness/belohnung.py, `runtime_data/harness/belohnungen`), den der Rückblick
+        und das Werkzeug `belohnungen_lesen` auslesen. Eine Korrektur braucht die Worte des Captains (sie sind die Lehre). Dieselbe Antwort zählt nur einmal. Ins Audit kommt kein Text."""
+        from .harness import belohnung as harness_belohnung
+        art = payload['bewerten']
+        with coder_agenten.LOCK: ag = coder_agenten.finde(self._coder_agenten_laden(), payload.get('id'))
+        if ag is None: raise ValueError('invalid_agent')
+        frage = str(payload.get('frage') or '').strip()[:self.BEWERTEN_TEXT]
+        antwort = str(payload.get('antwort') or '').strip()[:self.BEWERTEN_TEXT]
+        kommentar = str(payload.get('kommentar') or '').strip()[:600]
+        if not antwort: raise ValueError('answer_required')
+        if art == 'korrektur' and not kommentar: raise ValueError('comment_required')
+        schluessel = (ag['id'], art, hash(antwort))
+        with _KETTEN_INIT:
+            if not hasattr(self, '_coder_bewertet'): self._coder_bewertet = set()
+            if schluessel in self._coder_bewertet: return {'quelle': 'ok', 'urteil': art, 'schon': True}
+            self._coder_bewertet.add(schluessel)
+        satz = harness_belohnung.vermerken(self.project_root, 'Coder-Knopf', {'antwort_id': 'CA-' + ag['id'][3:] + '-' + str(abs(hash(antwort)) % 100000), 'text': antwort}, {'text': frage},
+                                           sitzung_id=ag['id'], titel='Coder: ' + ag['name'], vorlage=ag['vorlage'] or None, modell=ag['model'] or ag['route'], quelle='knopf',
+                                           art_urteil='korrektur' if art == 'korrektur' else 'lob', korrektur_text=kommentar if art == 'korrektur' else None)
+        self.runtime.audit.append('CODER_BELOHNUNG', component='uix', payload={'urteil': art, 'rolle': ag['rolle'], 'vorlage': ag['vorlage'], 'route': ag['route']})
+        return {'quelle': 'ok', 'urteil': satz['urteil'], 'zeit': satz['zeit']}
 
     def coder_agenten_weiter(self, payload):
         """Austausch: die Nachricht des Agenten `id` geht an den Agenten `an`; dessen Antwort kommt zurück und liegt als Post beim Absender
@@ -4951,6 +5112,7 @@ def make_server(hub: UIXHub, port=0):
                 elif path == '/api/uix/coder/zustand': out = hub.coder_zustand_lesen()
                 elif path == '/api/uix/coder/agenten': out = hub.coder_agenten_lesen()
                 elif path == '/api/uix/coder/ketten': out = hub.coder_ketten_lesen()
+                elif path == '/api/uix/coder/antworten': out = hub.coder_antworten_lesen()
                 elif path.startswith(coder_lesen.PRAEFIX_SUCHE + '/'): out = hub.coder_suche(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SUCHE))
                 elif path.startswith(coder_lesen.PRAEFIX_ORIGINAL + '/'): out = hub.coder_original(*coder_lesen.zerlege(path, coder_lesen.PRAEFIX_ORIGINAL))
                 elif path.startswith(coder_lesen.PRAEFIX_SPEICHERN + '/'): out = hub.coder_speichern_stand(coder_lesen.zerlege(path, coder_lesen.PRAEFIX_SPEICHERN)[0])
@@ -5366,6 +5528,7 @@ def make_server(hub: UIXHub, port=0):
                     '/api/uix/coder/verwalten/anwenden': hub.coder_verwalten_anwenden_seite,
                     '/api/uix/coder/agent': hub.coder_agent_seite,                      # App Coder: Frage an ein Modell mit Dateikontext, nur Text zurück (coder_agent.py)
                     '/api/uix/coder/agenten': hub.coder_agenten_seite,              # App Coder: eigene Agenten anlegen (coder_agenten.py)
+                    '/api/uix/coder/antworten': hub.coder_antworten_seite,         # App Coder: eine Frage im Hintergrund mit Live-Text starten (hinter der Tür) oder stoppen
                     '/api/uix/coder/ketten': hub.coder_ketten_seite,                # App Coder: Kette von Agenten starten oder stoppen (coder_kette.py)
                     '/api/chat/cloud': lambda p: hub._verlauf('cloud', p, hub.chat_cloud(p)),              # Gespräch mit einem Cloud-Modell (Wahl neben Senden); Inhaltsschutz
                     '/api/cloud/key': hub.cloud_key_seite,

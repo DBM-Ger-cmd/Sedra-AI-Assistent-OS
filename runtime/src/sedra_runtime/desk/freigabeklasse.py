@@ -172,6 +172,7 @@ ROUTEN_SERVER = {
     '/api/uix/coder/zustand': ('handlung', N, 'App Coder: kleiner gemerkter Zustand, keine Rechte'),
     '/api/uix/coder/verwalten': ('antrag', None, 'request:coder_verwalten'),
     '/api/uix/coder/agent': ('handlung', H, 'App Coder: Frage an ein Modell mit Dateien; Cloud-Weg geht nach außen (hinter der Tür)'),
+    '/api/uix/coder/antworten': ('handlung', H, 'App Coder: Frage im Hintergrund mit Live-Text (wie /agent, hinter der Tür; der Stopp verengt nur)'),
     '/api/uix/coder/agenten': ('handlung', H, 'App Coder: eigene Agenten mit Modell anlegen (hinter der Tür)'),
     '/api/uix/coder/ketten': ('handlung', H, 'App Coder: Agentenkette starten oder stoppen, führt Läufe aus (hinter der Tür)'),
     '/api/uix/coder/speichern': ('antrag', None, 'request:coder_speichern'),
@@ -368,7 +369,7 @@ APPROVE_STELLEN = {
 ANTWORT_OHNE_GUARD = {'_answer_crossing': 'boundary', '_answer_scheduler': 'cloud_offload|slot_server', 'content_guard.answer': 'content'}
 
 # Routen der Seite, die in G9 hinter die Tür kamen (E12, Befund N6): die Route ruft UIXHub.freigabe_tuer
-HINTER_DER_TUER = {'/api/mission/approve': 'gate', '/api/guard/datenschutz': 'route:guard_datenschutz', '/api/uix/coder/agent': 'route:coder_agent', '/api/uix/coder/agenten': 'route:coder_agenten', '/api/uix/coder/ketten': 'route:coder_ketten', '/api/uix/coder/speichern/anwenden': 'route:coder_speichern_anwenden', '/api/uix/coder/verwalten/anwenden': 'route:coder_verwalten_anwenden', '/api/cloud/save': 'route:cloud_save','/api/cloud/key': 'route:cloud_key',
+HINTER_DER_TUER = {'/api/mission/approve': 'gate', '/api/guard/datenschutz': 'route:guard_datenschutz', '/api/uix/coder/agent': 'route:coder_agent', '/api/uix/coder/agenten': 'route:coder_agenten', '/api/uix/coder/ketten': 'route:coder_ketten', '/api/uix/coder/antworten': 'route:coder_agent', '/api/uix/coder/speichern/anwenden': 'route:coder_speichern_anwenden', '/api/uix/coder/verwalten/anwenden': 'route:coder_verwalten_anwenden', '/api/cloud/save': 'route:cloud_save','/api/cloud/key': 'route:cloud_key',
                    '/api/cloud/module-model': 'route:cloud_module_model', '/api/candidate': 'route:candidate_test'}
 # Befund N6 (G11): Handlungen ohne Gate mit Wirkungen der Klasse H, die (noch) nicht hinter der Tür liegen. Nach G9 leer.
 BEFUNDE_OHNE_GATE = tuple(sorted(r for r, (art, kl, _n) in ROUTEN_SERVER.items() if art == 'handlung' and kl == H and r not in HINTER_DER_TUER))

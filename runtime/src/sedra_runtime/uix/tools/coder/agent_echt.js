@@ -25,6 +25,7 @@
   S.eigeneAgenten = [];     /* [{ id, name, route, provider, model, projekt }] vom Server */
   S.agentWahl = null;       /* id des Agenten, dessen Chat gerade oben steht */
   S.agentChats = {};        /* id -> Liste der Zeilen (Chat) je Agent */
+  S.agentLauf = {};         /* id des Agenten -> Kennung des laufenden Antwort-Laufs (für den Stopp) */
   S.agentLaeuft = {};       /* id -> true, solange eine Frage an diesen Agenten läuft */
 
   S.ladeWege = async function () {
@@ -96,7 +97,7 @@
       const r = await S.ctx.api(API + 'agenten', { method: 'POST', body: {
         name: String(name || '').trim() || T('ag_name_vorgabe', String(S.eigeneAgenten.length + 1)), route: weg.route, provider: weg.provider || '', model: weg.model || '',
         projekt: S.echt.projekt ? S.echt.projekt.id : '',          /* ohne Projekt: Agent ohne Dateikontext */
-        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage, zeitlimit: o.zeitlimit, kontext_token: o.kontext_token, denken: o.denken, slot: o.slot } });
+        rolle: o.rolle, anweisung: o.anweisung, temperatur: o.temperatur, max_token: o.max_token, vorlage: o.vorlage, zeitlimit: o.zeitlimit, kontext_token: o.kontext_token, denken: o.denken, slot: o.slot, bausteine: o.bausteine, werkzeuge: o.werkzeuge } });
       S.eigeneAgenten.push(r.agent);
       S.agentChats[r.agent.id] = [];
       S.waehleAgent(r.agent.id);
@@ -138,16 +139,80 @@
   function grundText(res) {
     if (res.status === 'no_model') return T('ag_kein_modell');
     if (res.status === 'model_not_loaded') return T('ag_modell_nicht_geladen', res.modell || '?');
+    if ((res.gruende || []).indexOf('runaway_wiederholung') >= 0) return T('ag_runaway') + (res.teil ? '\n\n' + String(res.teil).slice(0, 300) + ' …' : '');
     if (res.status === 'blocked') return T('ag_gesperrt_schutz', (res.gruende || []).join(', '));
     return T('ag_fehler', (res.gruende || [res.status || '?']).join(', '));
   }
 
+  /* Was die Bausteine zur Antwort beigetragen haben (oder warum nicht): „Wissen 3 · Regeln · Skill X“. */
+  /* Was der Agent selbst gelesen hat: „Gelesen: a.py, Suche x“. */
+  function werkzeugText(w) {
+    if (!w || !w.length) return '';
+    return ' · ' + T('wz_gelesen', w.map(function (x) { return x.art === 'suche' ? T('wz_suche', x.arg) : x.arg || '.'; }).slice(0, 4).join(', ') + (w.length > 4 ? ' …' : ''));
+  }
+
+  function bausteinText(b) {
+    if (!b) return '';
+    const teile = [];
+    if ('regeln' in b) teile.push(b.regeln === true ? T('bb_regeln') : T('bb_regeln') + ' (' + T('bb_hinweis_' + b.regeln) + ')');
+    if ('wissen' in b) teile.push(typeof b.wissen === 'number' ? T('bb_wissen_n', b.wissen) : T('bb_wissen') + ' (' + T('bb_hinweis_' + String(b.wissen).split(':')[0]) + ')');
+    if ('skills' in b) teile.push(/^skills_/.test(b.skills) ? T('bb_skills') + ' (' + T('bb_hinweis_' + String(b.skills).split(':')[0]) + ')' : T('bb_skill_n', b.skills));
+    return teile.length ? ' · ' + teile.join(' · ') : '';
+  }
+
+  /* Was die Anfrage gekostet hat: die echten Zahlen des Modellservers (Eingabe, davon aus dem Cache, Ausgabe), sonst die Schätzung. */
+  function tokenText(res) {
+    const z = function (n) { return Number(n).toLocaleString('de-DE'); };
+    const g = res.token && (res.token.gekuerzt || []).length ? ' (' + T('ag_gekuerzt') + ')' : '';
+    if (res.verbrauch && res.verbrauch.eingabe !== undefined) return ' · ' + T('ag_verbrauch', z(res.verbrauch.eingabe), z(res.verbrauch.cache || 0), z(res.verbrauch.ausgabe || 0)) + g;
+    return res.token ? ' · ' + T('ag_token', z(res.token.geschaetzt)) + g : '';
+  }
+
+  /* Eine Antwort im Hintergrund abwarten und den Text live in die Blase schreiben; ein Stopp beendet den Lauf auf dem Server. */
+  async function warteAufAntwort(rid, zeile) {
+    for (;;) {
+      await new Promise(function (ok) { setTimeout(ok, 700); });
+      const r = await S.ctx.api(API + 'antworten');
+      const a = (r.antworten || []).filter(function (x) { return x.id === rid; })[0];
+      if (!a) return { status: 'failed', gruende: ['lauf_verschwunden'] };
+      if (a.status === 'laeuft') {
+        if (a.text) { zeile.text = a.text + ' ▍'; zeile.von = T('ag_antwortet'); S.melde('chat'); }
+        continue;
+      }
+      return a.out || { status: 'failed', gruende: [a.status] };
+    }
+  }
+
+  /* Lob (★) oder Korrektur (⚑) für eine Antwort: geht in das Lernsystem der Harness. Eine Korrektur braucht die Worte des Captains. */
+  S.bewerte = async function (zeile, art, kommentar) {
+    const b = zeile.bewertbar;
+    if (!b || !b.antwort || zeile.bewertet) return;
+    try {
+      await S.ctx.api(API + 'agenten', { method: 'POST', body: { id: b.agent, bewerten: art, frage: b.frage, antwort: b.antwort, kommentar: kommentar || '' } });
+      zeile.bewertet = art; zeile.korrekturOffen = false;
+      S.sag(T(art === 'lob' ? 'ch_gemerkt_lob' : 'ch_gemerkt_korrektur'));
+    } catch (e) { S.sag(T('ag_fehler', String((e && e.message) || '?').slice(0, 80))); }
+    S.melde('chat');
+  };
+
+  S.stoppeAntwort = async function (agentId) {
+    const rid = S.agentLauf[agentId];
+    if (!rid) return;
+    try { await S.ctx.api(API + 'antworten', { method: 'POST', body: { id: rid, stopp: true } }); } catch (e) { /* der nächste Abruf zeigt den Stand */ }
+  };
+
   function antworte(zeile, res) {
+    if (res.status === 'abgebrochen') {          /* Stopp: der bisherige Text bleibt zu sehen, gemerkt wird nichts */
+      zeile.text = (res.teil ? res.teil + '\n\n' : '') + T('ag_abgebrochen');
+      zeile.von = T('ag_hinweis');
+      return;
+    }
     const info = (res.kontext || []).length ? T('ag_kontext', res.kontext.length) : T('ag_ohne_kontext');
     const aus = (res.ausgelassen || []).length ? ' ' + T('ag_ausgelassen', res.ausgelassen.map(function (a) { return a.pfad + ' (' + T('ag_grund_' + a.grund) + ')'; }).join(', ')) : '';
     if (res.status === 'completed') {
+      if (zeile.bewertbar) zeile.bewertbar.antwort = res.antwort;
       zeile.text = res.antwort;
-      zeile.von = (res.modell || '?') + ' · ' + info + (res.token ? ' · ' + T('ag_token', Number(res.token.geschaetzt).toLocaleString('de-DE')) + ((res.token.gekuerzt || []).length ? ' (' + T('ag_gekuerzt') + ')' : '') : '') + (res.eskaliert ? ' · ' + T('ag_eskaliert', res.eskaliert.auf) : '') + aus;
+      zeile.von = (res.modell || '?') + ' · ' + info + tokenText(res) + (res.eskaliert ? ' · ' + T('ag_eskaliert', res.eskaliert.auf) : '') + bausteinText(res.bausteine) + werkzeugText(res.werkzeuge) + aus;
     } else { zeile.text = grundText(res); zeile.von = T('ag_hinweis') + aus; }
   }
 
@@ -190,19 +255,21 @@
     const agent = S.eigeneAgenten.filter(function (a) { return a.id === id; })[0];
     const chat = S.agentChats[id];
     chat.push({ von: T('ch_ich'), ich: true, text: text });
-    const zeile = { von: agent.name, ich: false, text: T('ag_denkt') };
+    const zeile = { von: agent.name, ich: false, text: T('ag_denkt'), bewertbar: { agent: id, frage: text, antwort: '' } };          /* ★ und ⚑ erscheinen, sobald es eine Antwort gibt */
     chat.push(zeile);
     S.agentLaeuft[id] = true;
     S.melde('chat'); S.melde('seite');
     const body = { agent: id, projekt: agent.projekt || '', text: text, modus: S.z.agentModus === 'act' ? 'act' : 'plan', dateien: kontextDateien() };
     try {
-      const res = await S.ctx.api(API + 'agent', { method: 'POST', body: body, frist: S.fristFuer(agent) });
-      antworte(zeile, res);
+      const start = await S.ctx.api(API + 'antworten', { method: 'POST', body: body });          /* sofort zurück; der Text kommt live */
+      S.agentLauf[id] = start.antwort.id;
+      antworte(zeile, await warteAufAntwort(start.antwort.id, zeile));
     } catch (e) {
       zeile.von = T('ag_hinweis');
       zeile.text = T('ag_fehler', String((e && e.message) || '?').slice(0, 80));
     }
     S.agentLaeuft[id] = false;
+    delete S.agentLauf[id];
     S.melde('chat'); S.melde('seite');
   };
 })(window);
