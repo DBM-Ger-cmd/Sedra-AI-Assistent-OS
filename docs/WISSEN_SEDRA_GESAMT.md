@@ -686,6 +686,39 @@ Der Chat hat den Designpass des Workflow Studios (v1.6, HTML-Vorlage) nachgesch�
 - `main` liegt 19 Commits vor `origin/main`, nicht gepusht.
 - Viele Worktrees und Branches aus früheren Sitzungen (`wc_hermes_*`, `wc_pi_*` u. a.), nicht aufgeräumt.
 
+## 28. Arbeit im Chat vom 19.11.2026 (Claude Code, Translator-Aufnahme und Sedra-Rekorder: Ton, Ausgabegerät, stt_leer)
+
+**Gebaut (nicht committet):**
+- Translator-Aufnahme als eigenständige Windows-App außerhalb des Repos, Ordner `<translator-aufnahme>` (Ordner neben dem Repo): Aufnahme in WAV, Ablage mit Paaren (`<id>.wav` + `<id>.json`, Format wie Sedras Record), Start über `Translator-Aufnahme.bat`. Tests: 24 bestanden, Exit-Code 0. Ausgabegerät ist wählbar (Liste über PyAudioWPatch).
+- Sedra-Rekorder: Auswahl „Ausgabegerät für PC-Ton“ in `runtime/src/sedra_runtime/uix/tools/rekorder/tool.js`, Start-Route nimmt `ausgabe` (`hub.py`), `kern.py` nimmt das gewählte Gerät per `get_wasapi_loopback_analogue_by_index`, Status liefert `ausgaben`. Tests `test_sprache_kern`, `test_uix_sprache` und die Aufnahme-Gruppe: 66 bestanden, 18 übersprungen, Exit-Code 0 (Systempython mit `PYTHONPATH=runtime/src`, das venv hat kein pytest). Nicht im Browser geprüft.
+- Nicht committet: `runtime/src/sedra_runtime/sprache/hub.py`, `sprache/kern.py`, `uix/tools/rekorder/tool.js`.
+
+**Befunde:**
+- Pakete: `PyAudioWPatch` im Systempython 3.13 und im Python 3.14, das Sedra-venv (`runtime\.venv`, 3.14) hat `PyAudioWPatch` und `sounddevice`. Der Captain hat die Installation in 3.14 am 19.11. freigegeben.
+- Der PC-Ton-Mitschnitt nimmt nur das Windows-Standardgerät. Das Headset ist nicht Standard; der LG-Monitor war es.
+- Stille: Fast alle Aufnahmen seit 09:58 haben Spitzenpegel 1 (digitale Stille), auch die Mikrofonspur. Ausnahme: `A-2825808B` (10:43, Spitze 4273). Mikrofon-Datenschutz steht für Desktop-Apps auf „Zulassen“. Ursache offen.
+- `stt_leer` (whisperx) bei der 26-Sekunden-Aufnahme 11:08: die Datei ist stumm, der Dienst ist nicht die Ursache.
+- Unfertige Rohdaten (`.pcm` ohne `.wav`) mit Ton im Sedra-Ordner `workspace\SEDRA_OS\spracheufnahmen`: `A-B896A432.pcm` (rund 2890 s, Spitze 32768), `A-35AE990C.pcm` (rund 2028 s, Spitze 16711), `A-BB50F322.pcm` (rund 1994 s, Spitze 6453). Mögliche Kursgespräche. Nicht angefasst, Entscheidung des Captains offen (sichern, umwandeln oder löschen).
+
+**Entscheidungen des Captains (19.11.):**
+- Translator: Auswertung in Sedra über die Cloud-Route (NVIDIA, Modus test, pseudonymisiert); die App nimmt nur auf und übergibt. Keine Cloud- oder Modellläufe ohne Ja.
+- Ablage-Schnittstelle akzeptiert; Testpaar in Sedras Eingang nur mit direktem Ja im Chat (noch nicht erteilt).
+- PyAudioWPatch in Python 3.14 installieren: ja. Sedra-Umstellung auf 3.13: nicht gewählt.
+- PC-Ton nur mit Headset als Ziel: ja, Auswahl im Rekorder.
+
+**Fallen:**
+- Ein Sedra-Neustart ist nötig, damit Python-Änderungen wirken (Stand: Instanz 12:06 lief mit altem Code, Neustart danach).
+- `pythonw` aus dem PATH zeigt auf 3.14; die `.pyw` der Translator-App startet sich deshalb über 3.13 neu (fest verdrahteter Pfad).
+- `sounddevice` fehlte im 3.14 zunächst; `ausgabegeraete` braucht PyAudioWPatch.
+- Der Test `import X; print(...)` mit `| tail -1` verdeckte Fehler; Importe nur mit Exit-Code prüfen.
+
+**Offen:**
+- Headset-Aufnahme nach Neustart prüfen (Spitzenpegel), Ursache der Stille klären.
+- Captain-Entscheidung zu den `.pcm`-Dateien mit Ton.
+- Einwilligung der Beteiligten vor echten Kursaufnahmen (Datenschutz).
+- Testpaar in den Sedra-Eingang nur auf direktes Ja.
+- Commit der drei Sedra-Dateien nur auf Ja.
+
 ## 9. Alle Chats (Sitzungen), nach Datum
 **Workflow Studio (Chat):**
 - 17.–18.11. Claude Code, Chat „Vorarbeiter: Studio-Bedienung nach main, Vorprüfer, Datenschutz EU, Aufbau-Wächter“: gepusht bis `origin/main` `a1f9071`; Abschnitt 26
