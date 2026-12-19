@@ -2,6 +2,12 @@
 
 Jeder Build hat eine fortlaufende Nummer in `BUILD.txt` und einen Eintrag hier; das Paket entsteht mit `runtime/benchmarks/make_build.py` (Prüfsummen, Zip, Patch gegen den Vorgänger). Ältere Versionsnotizen (v1.2–v1.20): `docs/historie/`.
 
+## v1.23.0 – 19.12.2026 (Build 26 – erstes Paket seit v1.22.0; Kandidat, nicht abgenommen)
+- **Erstes echtes Build-Paket seit Build 25 (19.10.):** `make_build.py --bump` aus dem Worktree `build/build26-v1.23` (Basis `main @ f82fc092`) erzeugt `SEDRA_Runtime_v1.23.0_Build_026_2026-12-19.zip` mit `PACKAGE_CHECKSUMS.sha256` im Zip. Die im BUILD.txt benannte Lücke „kein Paket gebaut" ist für den aktuellen Stand damit geschlossen; zum Tag v1.22.0 (03.11.) bleibt eine historische Lücke, die nicht rückwirkend geschlossen wird.
+- **Inhalt = der Stand unter „Nach 1.22.0"** (u. a. Host-Isolation der Tests, relative Ordner unter macOS/Linux, Coder-Ausbau und Ketten, Engine b12359 als Standard, Hardware-Dashboard) – 464 Commits seit dem Tag v1.22.0.
+- **Version:** `runtime/src/sedra_runtime/version.py` stand bereits auf 1.23.0; BUILD.txt und dieses Dokument ziehen nach.
+- **Status:** Kandidat. Nicht abgenommen, nicht getaggt. Merge nach main, Tag `v1.23.0` und Push erst mit dem Ja des Captains (Rezept in `docs/BETRIEB.md`, Abschnitt „Release"); das Release-Manifest wird vor dem Tag aus dem Release-Commit erzeugt und als einzige Datei committet.
+
 ## Nach 1.22.0 (noch kein Release)
 - **Tests starten keine Programme des PCs mehr über `gpu_preflight`** (`tests/host_isolation.py`): `test_tuning` erreichte über `benchmark._take_gpu` das echte `clear_leftovers`. Unter Windows listete das die laufenden llama-server und konnte jeden laufenden SEDRA-llama-server mit `taskkill /F` beenden (ein Testlauf neben einem geladenen Modell); ohne `nvidia-smi` (Container) war der Test rot. Die Proben von `gpu_preflight` antworten in Tests jetzt wie auf einem PC ohne PowerShell und mit leerer Karte; ein vom Test übergebenes `run` gilt wie bisher. Neu: `test_gpu_preflight.HostIsolationTests` (2). Ohne die Änderung waren 9 Tests rot.
 - **Relative Ordner in `local_paths.yaml` unter macOS/Linux** (`local_paths.folder`): `..\modelle` (vom Stick) gilt dort als `../modelle` und nicht mehr als ein Ordner mit diesem Namen. Unter Windows ändert sich nichts. `expand` setzt weiter nur den Ordner ein; Backslashes im Rest eines Pfads bleiben, wie sie geschrieben sind.

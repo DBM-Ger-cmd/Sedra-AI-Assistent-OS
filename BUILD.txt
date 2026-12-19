@@ -1,5 +1,5 @@
-build: 25
-date: 2026-10-19
-version: 1.22.0
+build: 26
+date: 2026-12-19
+version: 1.23.0
 name: SEDRA (technischer Name SEDRA)
-nachtrag: Release 1.22.0 vom 03.11.2026 (Tag v1.22.0, erster Release mit Manifest fuer den Updater) - build und date gelten fuer das letzte Paket (Build 25, 19.10.); ein Paket fuer 1.22.0 ist nicht gebaut (make_build.py --bump) - siehe docs/CHANGELOG.md und docs/BESTANDSAUFNAHME_v1.22.0_2026-11-03.md
+nachtrag: Build 26 vom 19.12.2026 ist das erste Paket der 1.23.0-Serie (make_build.py --bump; version.py stand bereits auf 1.23.0; Basis main @ f82fc092). Der historische Stand v1.22.0 (Tag vom 03.11., Manifest fuer den Updater) hat weiterhin kein eigenes Paket - siehe docs/CHANGELOG.md und docs/BESTANDSAUFNAHME_v1.22.0_2026-11-03.md. Status: Kandidat, nicht abgenommen - Merge, Tag und Push erst mit dem Ja des Captains (docs/BETRIEB.md, Abschnitt "Release").
